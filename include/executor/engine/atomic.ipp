@@ -15,11 +15,11 @@ namespace Executor {
 template <typename T>
 TypeT<T> Executor::runAtomicWaitOp(Runtime::StackManager &StackMgr,
                                    Runtime::Instance::MemoryInstance &MemInst,
-                                   const AST::Instruction &Instr) {
+                                   const AST::Instruction Instr) {
   ValVariant RawTimeout = StackMgr.pop();
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -46,9 +46,9 @@ TypeT<T> Executor::runAtomicWaitOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicLoadOp(Runtime::StackManager &StackMgr,
                                    Runtime::Instance::MemoryInstance &MemInst,
-                                   const AST::Instruction &Instr) {
+                                   const AST::Instruction Instr) {
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -77,10 +77,10 @@ TypeT<T> Executor::runAtomicLoadOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicStoreOp(Runtime::StackManager &StackMgr,
                                     Runtime::Instance::MemoryInstance &MemInst,
-                                    const AST::Instruction &Instr) {
+                                    const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant RawAddress = StackMgr.pop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -125,10 +125,10 @@ T runAtomicOp(std::atomic<T> *AtomicObj, T Value, AtomicOp Op [[maybe_unused]],
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicAddOp(Runtime::StackManager &StackMgr,
                                   Runtime::Instance::MemoryInstance &MemInst,
-                                  const AST::Instruction &Instr) {
+                                  const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -161,10 +161,10 @@ TypeT<T> Executor::runAtomicAddOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicSubOp(Runtime::StackManager &StackMgr,
                                   Runtime::Instance::MemoryInstance &MemInst,
-                                  const AST::Instruction &Instr) {
+                                  const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -197,10 +197,10 @@ TypeT<T> Executor::runAtomicSubOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicOrOp(Runtime::StackManager &StackMgr,
                                  Runtime::Instance::MemoryInstance &MemInst,
-                                 const AST::Instruction &Instr) {
+                                 const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -230,10 +230,10 @@ TypeT<T> Executor::runAtomicOrOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicAndOp(Runtime::StackManager &StackMgr,
                                   Runtime::Instance::MemoryInstance &MemInst,
-                                  const AST::Instruction &Instr) {
+                                  const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -263,10 +263,10 @@ TypeT<T> Executor::runAtomicAndOp(Runtime::StackManager &StackMgr,
 template <typename T, typename I>
 TypeT<T> Executor::runAtomicXorOp(Runtime::StackManager &StackMgr,
                                   Runtime::Instance::MemoryInstance &MemInst,
-                                  const AST::Instruction &Instr) {
+                                  const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -297,10 +297,10 @@ template <typename T, typename I>
 TypeT<T>
 Executor::runAtomicExchangeOp(Runtime::StackManager &StackMgr,
                               Runtime::Instance::MemoryInstance &MemInst,
-                              const AST::Instruction &Instr) {
+                              const AST::Instruction Instr) {
   ValVariant RawValue = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();
@@ -331,11 +331,11 @@ template <typename T, typename I>
 TypeT<T>
 Executor::runAtomicCompareExchangeOp(Runtime::StackManager &StackMgr,
                                      Runtime::Instance::MemoryInstance &MemInst,
-                                     const AST::Instruction &Instr) {
+                                     const AST::Instruction Instr) {
   ValVariant RawReplacement = StackMgr.pop();
   ValVariant RawExpected = StackMgr.pop();
   ValVariant &RawAddress = StackMgr.getTop();
-  const auto AddrType = MemInst.getMemoryType().getLimit().getAddrType();
+  const auto AddrType = Instr.getAddrType();
   uint64_t Address = extractAddr(RawAddress, AddrType);
   EXPECTED_TRY(checkOffsetOverflow(MemInst, Instr, Address, sizeof(T)));
   Address += Instr.getMemoryOffset();

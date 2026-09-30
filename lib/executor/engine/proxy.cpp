@@ -265,7 +265,9 @@ Expect<void> Executor::proxyStructGet(
     Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
     const RefVariant Ref, const uint32_t TypeIdx, const uint32_t Off,
     const bool IsSigned, ValVariant *Ret) noexcept {
-  EXPECTED_TRY(auto Val, structGet(ModInst, Ref, TypeIdx, Off, IsSigned));
+  EXPECTED_TRY(auto Val,
+               structGet(getStructStorageTypeByIdx(ModInst, TypeIdx, Off), Ref,
+                         Off, IsSigned));
   *Ret = Val;
   return {};
 }
@@ -275,7 +277,8 @@ Executor::proxyStructSet(Runtime::StackManager &,
                          const Runtime::Instance::ModuleInstance *ModInst,
                          const RefVariant Ref, const uint32_t TypeIdx,
                          const uint32_t Off, const ValVariant *Val) noexcept {
-  return structSet(ModInst, Ref, *Val, TypeIdx, Off);
+  return structSet(getStructStorageTypeByIdx(ModInst, TypeIdx, Off), Ref, *Val,
+                   Off);
 }
 
 Expect<RefVariant> Executor::proxyArrayNew(
@@ -311,7 +314,8 @@ Expect<void> Executor::proxyArrayGet(
     Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
     const RefVariant Ref, const uint32_t TypeIdx, const uint32_t Idx,
     const bool IsSigned, ValVariant *Ret) noexcept {
-  EXPECTED_TRY(auto Val, arrayGet(ModInst, Ref, TypeIdx, Idx, IsSigned));
+  EXPECTED_TRY(auto Val, arrayGet(getArrayStorageTypeByIdx(ModInst, TypeIdx),
+                                  Ref, Idx, IsSigned));
   *Ret = Val;
   return {};
 }
@@ -321,7 +325,7 @@ Executor::proxyArraySet(Runtime::StackManager &,
                         const Runtime::Instance::ModuleInstance *ModInst,
                         const RefVariant Ref, const uint32_t TypeIdx,
                         const uint32_t Idx, const ValVariant *Val) noexcept {
-  return arraySet(ModInst, Ref, *Val, TypeIdx, Idx);
+  return arraySet(getArrayStorageTypeByIdx(ModInst, TypeIdx), Ref, *Val, Idx);
 }
 
 Expect<uint32_t> Executor::proxyArrayLen(Runtime::StackManager &,
@@ -337,7 +341,8 @@ Expect<void> Executor::proxyArrayFill(
     Runtime::StackManager &, const Runtime::Instance::ModuleInstance *ModInst,
     const RefVariant Ref, const uint32_t TypeIdx, const uint32_t Idx,
     const uint32_t Cnt, const ValVariant *Val) noexcept {
-  return arrayFill(ModInst, Ref, *Val, TypeIdx, Idx, Cnt);
+  return arrayFill(getArrayStorageTypeByIdx(ModInst, TypeIdx), Ref, *Val, Idx,
+                   Cnt);
 }
 
 Expect<void> Executor::proxyArrayCopy(

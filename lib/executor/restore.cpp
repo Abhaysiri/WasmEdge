@@ -519,7 +519,10 @@ Expect<RestorePlan> buildPlan(const RestoreRequest &Req,
     if (Expr[0].getOpCode() != Expected) {
       return Unexpect(Malformed);
     }
-    Plan.Globals.emplace_back(GlobMap.Instances[I], Expr[0].getNum());
+    Plan.Globals.emplace_back(GlobMap.Instances[I],
+                              Expected == OpCode::V128__const
+                                  ? Expr[0].getNum128()
+                                  : Expr[0].getNum());
   }
   return Plan;
 }
