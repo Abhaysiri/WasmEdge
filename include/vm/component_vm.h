@@ -146,6 +146,7 @@ public:
 
   /// Read up to Max values from the readable end HandleIdx that the active
   /// component gave the embedder.
+  /// Drain a wake handle that fired, or each later call returns Woken.
   Expect<Executor::Component::EmbedderCopy>
   readStream(uint32_t HandleIdx, std::vector<ComponentValVariant> &Out,
              uint32_t Max, const Executor::Component::EmbedderWait &Wait = {}) {

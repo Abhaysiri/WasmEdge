@@ -454,6 +454,10 @@ Expect<void>
 ComponentExecutor::embedderDrop(Runtime::Instance::ComponentInstance &Root,
                                 uint32_t HandleIdx) {
   return runEntry(Root, /*IsInstantiate=*/false, [&]() -> Expect<void> {
+    if (Root.isPoisoned()) {
+      spdlog::error(ErrCode::Value::ComponentCannotEnter);
+      return Unexpect(ErrCode::Value::ComponentCannotEnter);
+    }
     const auto *Slot = Root.findHostStreamHandle(HandleIdx);
     if (Slot == nullptr) {
       spdlog::error(ErrCode::Value::ComponentUnknownHandle);

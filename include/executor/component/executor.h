@@ -158,6 +158,22 @@ public:
 
   /// \name Embedder operations on streams and futures.
   /// @{
+  /// A handle lives in the host table of its root until the embedder drops
+  /// it, or the root ends. A read after the last event returns Dropped with
+  /// 0, and the embedder must still drop the handle.
+  /// The next new end reuses a dropped handle index, so a second drop of a
+  /// stale index can drop another live end.
+  /// After a trap in the stores of a root, every operation on it returns
+  /// ComponentCannotEnter.
+  /// After ComponentVM::instantiate, VM operations act on the new instance,
+  /// so a handle of the old one is unknown there. After
+  /// ComponentVM::cleanup, there is no active instance, and VM operations
+  /// return WrongInstanceAddress.
+  /// The executor never drains wake handles. The embedder drains a wake
+  /// handle that fired, or leaves it out of the next call; otherwise each
+  /// later call returns Woken at once.
+  /// Never call an embedder operation from a host worker thread: it blocks
+  /// on the entry lock while the pump waits for that worker.
   /// Read up to Max values from the readable end HandleIdx in the host
   /// table of Root into Out, which is cleared first. Max 0 returns
   /// FuncSigMismatch, and Max over 2^28 - 1 returns
