@@ -85,7 +85,8 @@ struct SeenRequest {
   std::string Body;
 };
 
-/// A server on 127.0.0.1 that serves one scripted connection per expect.
+/// A server on 127.0.0.1 that serves one scripted connection per expect. A
+/// failed send ends the connection.
 class TestServer {
 public:
   explicit TestServer(bool Tls = false) {
@@ -359,7 +360,9 @@ private:
       }
       switch (Step.Case) {
       case ServerStep::Kind::Send:
-        sendAll(P, Step.Bytes);
+        if (!sendAll(P, Step.Bytes)) {
+          closePeer(P);
+        }
         break;
       case ServerStep::Kind::Sleep: {
         std::unique_lock<std::mutex> Lock(Mutex);
