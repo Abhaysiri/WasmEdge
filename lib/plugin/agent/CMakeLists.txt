@@ -18,6 +18,7 @@ wasmedge_add_library(wasmedgeAgent
   core/provider.cpp
   core/session.cpp
   driver/printer.cpp
+  driver/runner.cpp
   host/framewait.cpp
   host/host.cpp
   host/instances.cpp

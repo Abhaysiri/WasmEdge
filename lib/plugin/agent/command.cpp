@@ -3,15 +3,20 @@
 
 #include "plugin/agent/command.h"
 #include "common/spdlog.h"
+#include "core/models.h"
 #include "core/session.h"
+#include "driver/runner.h"
 #include "options/options.h"
 #include "po/argument_parser.h"
+
+#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 
 using namespace std::literals;
 
@@ -208,9 +213,11 @@ int command(int Argc, const char *Argv[]) noexcept {
     return EXIT_FAILURE;
   }
 
-  fmt::print(stderr, "wasmedge agent: running agents is not available in "
-                     "this build yet\n"sv);
-  return EXIT_FAILURE;
+  ModelRegistry Registry(Options.Models, Options.Infos,
+                         Credentials::fromEnvironment());
+  RunnerIo Io;
+  Io.Terminal = ::isatty(1) != 0;
+  return runAgent(Options, std::move(Registry), **Store, Io);
 }
 
 } // namespace Agent

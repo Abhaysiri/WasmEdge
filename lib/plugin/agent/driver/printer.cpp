@@ -847,6 +847,11 @@ void EventPrinter::startError(const StartError &Error) {
   finishRun();
 }
 
+void EventPrinter::endRun() {
+  endLines();
+  finishRun();
+}
+
 void EventPrinter::finishRun() {
   SawText = false;
   HiddenReasoning = 0;

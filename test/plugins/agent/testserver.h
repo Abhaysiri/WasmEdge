@@ -78,6 +78,8 @@ struct ServerScript {
   enum class Read : uint8_t { Request, Head, Nothing };
   Read Mode = Read::Request;
   std::vector<ServerStep> Steps;
+  /// The connections served one after another with these steps.
+  size_t Connections = 1;
 };
 
 struct SeenRequest {
@@ -150,8 +152,11 @@ public:
     if (Worker.joinable()) {
       Worker.join();
     }
-    Worker =
-        std::thread([this, Script = std::move(Script)]() { serve(Script); });
+    Worker = std::thread([this, Script = std::move(Script)]() {
+      for (size_t I = 0; I < Script.Connections && !stopping(); ++I) {
+        serve(Script);
+      }
+    });
   }
 
   /// The requests of the connections served so far.

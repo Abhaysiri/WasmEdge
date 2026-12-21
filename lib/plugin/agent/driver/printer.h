@@ -33,6 +33,9 @@ public:
   void outcome(const RunOutcome &Outcome);
   void error(const RunError &Error);
   void startError(const StartError &Error);
+  /// Ends a run that has no outcome: ends the open lines and forgets the
+  /// state of the run.
+  void endRun();
 
 private:
   void jsonLine(std::string_view Line);
