@@ -21,11 +21,6 @@ namespace {
 using RequestUnex = cxx20::unexpected<RequestError>;
 using GenerationUnex = cxx20::unexpected<GenerationError>;
 
-bool isImage(std::string_view MediaType) noexcept {
-  return MediaType == "image/png" || MediaType == "image/jpeg" ||
-         MediaType == "image/gif" || MediaType == "image/webp";
-}
-
 std::string dataUrl(const Attachment &A) {
   return "data:" + A.MediaType + ";base64," + base64(A.Bytes);
 }
