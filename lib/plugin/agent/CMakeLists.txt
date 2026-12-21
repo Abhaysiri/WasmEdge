@@ -17,6 +17,7 @@ wasmedge_add_library(wasmedgeAgent
   core/openai.cpp
   core/provider.cpp
   core/session.cpp
+  driver/printer.cpp
   host/framewait.cpp
   host/host.cpp
   host/instances.cpp

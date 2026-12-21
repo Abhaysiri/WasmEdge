@@ -14,11 +14,15 @@ namespace {
 
 constexpr std::string_view Replacement = "\xef\xbf\xbd";
 
-// Returns the length of the valid UTF-8 sequence at the start, or 0.
-size_t validLength(std::string_view Text) {
+} // namespace
+
+size_t utf8SequenceLength(std::string_view Text) {
   const auto At = [&](size_t Index) {
     return static_cast<uint8_t>(Text[Index]);
   };
+  if (Text.empty()) {
+    return 0;
+  }
   const uint8_t Lead = At(0);
   if (Lead < 0x80) {
     return 1;
@@ -55,8 +59,6 @@ size_t validLength(std::string_view Text) {
   }
   return Length;
 }
-
-} // namespace
 
 void JsonWriter::beforeValue() {
   if (Stack.empty()) {
@@ -112,7 +114,7 @@ void JsonWriter::escape(std::string_view Value) {
       Value.remove_prefix(1);
       continue;
     }
-    const size_t Length = validLength(Value);
+    const size_t Length = utf8SequenceLength(Value);
     if (Length == 0) {
       Out += Replacement;
       Value.remove_prefix(1);

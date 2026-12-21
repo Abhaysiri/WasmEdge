@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -10,6 +11,9 @@
 
 namespace WasmEdge {
 namespace Agent {
+
+/// Returns the length of the valid UTF-8 sequence at the start, or 0.
+size_t utf8SequenceLength(std::string_view Text);
 
 class JsonWriter {
 public:

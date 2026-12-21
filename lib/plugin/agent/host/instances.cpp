@@ -11,6 +11,7 @@
 #include "core/run.h"
 #include "core/session.h"
 #include "core/tooltypes.h"
+#include "driver/printer.h"
 #include "executor/component/executor.h"
 #include "host/framewait.h"
 #include "runtime/component/callingframe.h"
@@ -403,7 +404,7 @@ public:
     Request.CacheScope = Host.cacheScope();
     Request.AllowUrl = [](std::string_view) { return false; };
     for (const auto &[Name, Value] : Request.Options.Meta.Labels) {
-      spdlog::debug("chat label {}={}"sv, Name, Value);
+      spdlog::debug("chat label {}={}"sv, sanitize(Name), sanitize(Value));
     }
     auto Freeform = std::make_shared<std::set<std::string>>();
     for (const auto &Tool : Request.Options.Tools) {
