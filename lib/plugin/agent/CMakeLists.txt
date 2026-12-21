@@ -16,6 +16,8 @@ wasmedge_add_library(wasmedgeAgent
   core/openai.cpp
   core/provider.cpp
   core/session.cpp
+  host/host.cpp
+  host/instances.cpp
   options/options.cpp
   wit/types.cpp
 )
