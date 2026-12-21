@@ -13,6 +13,7 @@ wasmedge_add_executable(wasmedgeAgentTests
   AgentOpenAITest.cpp
   AgentOptionsTest.cpp
   AgentSessionTest.cpp
+  AgentWitTest.cpp
 )
 
 target_link_libraries(wasmedgeAgentTests

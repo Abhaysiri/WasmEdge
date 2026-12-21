@@ -17,6 +17,7 @@ wasmedge_add_library(wasmedgeAgent
   core/provider.cpp
   core/session.cpp
   options/options.cpp
+  wit/types.cpp
 )
 
 target_include_directories(wasmedgeAgent
@@ -29,6 +30,7 @@ target_link_libraries(wasmedgeAgent
   wasmedgeCommon
   wasmedgePO
   wasmedgeHostModuleWasi
+  wasmedgeVM
   simdjson::simdjson
 )
 
