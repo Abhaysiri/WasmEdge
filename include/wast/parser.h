@@ -173,6 +173,12 @@ private:
   Script CurScript;
   std::string_view SourceView;
   bool HasError = false;
+  // The count of the thread commands around the command in conversion.
+  uint32_t ThreadDepth = 0;
+
+  // A script nests at most this count of thread commands, which bounds the
+  // recursion of the conversion and the threads of a run.
+  static inline constexpr uint32_t MaxThreadDepth = 100;
   /// @}
 };
 

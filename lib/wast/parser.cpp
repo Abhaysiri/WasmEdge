@@ -99,6 +99,7 @@ Expect<Script> Parser::parseScript(std::string Source) {
 
   CurScript = Script();
   HasError = false;
+  ThreadDepth = 0;
   CurScript.Source = std::make_unique<std::string>(std::move(Source));
   SourceView = *CurScript.Source;
 
@@ -858,7 +859,12 @@ ScriptCommand Parser::convertAssertion(WAT::Node N, WAT::Cursor &C,
 
 ScriptCommand Parser::convertThread(WAT::Node N, WAT::Cursor &C) {
   ScriptCommand Cmd = newCommand(N, CommandType::Thread);
+  if (ThreadDepth >= MaxThreadDepth) {
+    reportError(N, "thread nesting too deep");
+    return Cmd;
+  }
 
+  ++ThreadDepth;
   for (; C.valid(); C.next()) {
     WAT::Node Child = C.node();
     auto CT = WAT::nodeType(Child);
@@ -897,6 +903,7 @@ ScriptCommand Parser::convertThread(WAT::Node N, WAT::Cursor &C) {
     // command, so its assertions run and its invokes get their arguments.
     Cmd.SubCommands.push_back(convertCommand(Child));
   }
+  --ThreadDepth;
   return Cmd;
 }
 

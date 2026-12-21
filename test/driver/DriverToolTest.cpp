@@ -1413,6 +1413,7 @@ TEST(DriverToolTest, Wast) {
   //   10. Keep going flag.
   //   11. Run flag.
   //   12. Instance lifetime.
+  //   13. Thread nesting.
 
   const std::string OutDir = TestDataPath + "/wast_run_out";
   std::error_code Error;
@@ -1637,6 +1638,38 @@ TEST(DriverToolTest, Wast) {
         "wast_table.wast");
     EXPECT_EQ(callWast({TablePath.c_str()}), EXIT_SUCCESS);
     std::filesystem::remove(TablePath);
+  }
+
+  // Thread nesting.
+  {
+    // A script nests at most 100 thread commands, and a deeper one is an
+    // error of the script and not a stack overflow.
+    auto NestThreads = [](uint32_t Depth) {
+      std::string Text;
+      for (uint32_t I = 0; I < Depth; ++I) {
+        Text += "(thread $t ";
+      }
+      Text += "(module)";
+      Text.append(Depth, ')');
+      return Text + "\n";
+    };
+    std::string DeepPath =
+        writeTextToFile(NestThreads(100), "wast_thread_deep.wast");
+    std::string TooDeepPath =
+        writeTextToFile(NestThreads(101), "wast_thread_too_deep.wast");
+    std::string HugePath =
+        writeTextToFile(NestThreads(10000), "wast_thread_huge.wast");
+    EXPECT_EQ(callWast({"--to-wat", "-o", OutDir.c_str(), DeepPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-wat", "-o", OutDir.c_str(), TooDeepPath.c_str()}),
+              EXIT_SUCCESS);
+    EXPECT_NE(callWast({TooDeepPath.c_str()}), EXIT_SUCCESS);
+    EXPECT_NE(callWast({"--to-json", "-o", OutDir.c_str(), HugePath.c_str()}),
+              EXIT_SUCCESS);
+    std::filesystem::remove(DeepPath);
+    std::filesystem::remove(TooDeepPath);
+    std::filesystem::remove(HugePath);
+    std::filesystem::remove_all(OutDir, Error);
   }
 #else
   // A build without the WAT loader cannot read a script.
