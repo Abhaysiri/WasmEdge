@@ -449,6 +449,25 @@ static const std::array<uint8_t, 97> InitializeExitWasm{
     0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a, 0x0b, 0x02, 0x06,
     0x00, 0x41, 0x03, 0x10, 0x00, 0x0b, 0x02, 0x00, 0x0b};
 
+// (module
+//   (type (;0;) (func (param i32)))
+//   (type (;1;) (func))
+//   (import "wasi_snapshot_preview1" "proc_exit" (func (;0;) (type 0)))
+//   (func (;1;) (type 1)
+//     i32.const 7
+//     call 0
+//   )
+//   (start 1)
+// )
+static const std::array<uint8_t, 73> StartExitWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+    0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x00, 0x02, 0x24, 0x01, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+    0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00,
+    0x00, 0x03, 0x02, 0x01, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x08, 0x01,
+    0x06, 0x00, 0x41, 0x07, 0x10, 0x00, 0x0b};
+
 // (component
 //   (core module (;0;)
 //     (type (;0;) (func))
@@ -603,6 +622,15 @@ std::string initializeExitPath() {
   if (Path.empty()) {
     Path = writeWasmToFile(InitializeExitWasm.data(), InitializeExitWasm.size(),
                            "initialize_exit.wasm");
+  }
+  return Path;
+}
+
+std::string startExitPath() {
+  static std::string Path;
+  if (Path.empty()) {
+    Path = writeWasmToFile(StartExitWasm.data(), StartExitWasm.size(),
+                           "start_exit.wasm");
   }
   return Path;
 }
@@ -1578,6 +1606,7 @@ TEST(DriverToolTest, Run) {
   EXPECT_EQ(callRun({"--reactor", initializeExitPath().c_str(), "run"}), 3);
   EXPECT_EQ(callRun({"--reactor", initializeExitPath().c_str(), "_initialize"}),
             3);
+  EXPECT_EQ(callRun({startExitPath().c_str()}), 7);
 
   // A trap still aborts.
   EXPECT_EQ(callRun({"--reactor", trapPath().c_str(), "_start"}),
