@@ -435,6 +435,9 @@ private:
   static constexpr uint32_t kClassCount = kMaxClassShift - kMinClassShift + 1;
   static constexpr uint32_t kPartCount = 3;
   static constexpr uint32_t kNoFreeSlot = UINT32_MAX;
+  /// Alignment that keeps data of different writers on different cache lines.
+  /// It is a fixed number because the layout is part of the plugin ABI.
+  static constexpr std::size_t kCacheLineSize = 64;
 
   struct Block {
     /// First block of the slot in the high half, slot size in the low half.
@@ -447,17 +450,19 @@ private:
   };
 
   /// The sizes and positions of a partition count offsets, not bytes.
-  struct Part {
+  struct alignas(kCacheLineSize) Part {
     uint32_t Base = 0;
     uint32_t Stride = 0;
     uint32_t Limit = 0;
     std::atomic<uint32_t> Top = 0;
+    /// Guards the members below, and the writes to Top. Lookups read only the
+    /// members above.
+    alignas(kCacheLineSize) std::mutex Mutex;
     uint32_t Committed = 0;
     /// Part offset of the first free slot, or kNoFreeSlot. The TypeId of
     /// each free slot holds the part offset of the next one. A slot whose
     /// generations ran out is not in the list.
     uint32_t FreeHead = kNoFreeSlot;
-    std::mutex Mutex;
   };
 
   struct Extent {
@@ -583,18 +588,21 @@ private:
   /// Same as findDataSlot for a slot offset without a generation.
   std::optional<SlotRecord> findDataSlotAt(uint32_t Off) const noexcept;
 
-  HeapMode Mode;
+  /// Members that lookups read and that do not change after the creation.
+  alignas(kCacheLineSize) HeapMode Mode;
   uint8_t *DataBase = nullptr;
   uint8_t *ObjectBase = nullptr;
   uint8_t *NoAccess = nullptr;
   std::unique_ptr<std::atomic<uint8_t *>[]> DataTable;
   std::unique_ptr<std::atomic<uint8_t *>[]> ObjectTable;
-  mutable std::shared_mutex ExtentMutex;
-  std::map<uintptr_t, Extent> Extents;
   uint32_t DataBlocks = 0;
   std::unique_ptr<Block[]> Blocks;
+  RefHeapDescriptor Desc = {};
+  alignas(kCacheLineSize) mutable std::shared_mutex ExtentMutex;
+  std::map<uintptr_t, Extent> Extents;
+  /// Guards the members from here to the partitions.
+  alignas(kCacheLineSize) std::mutex DataMutex;
   std::vector<std::unique_ptr<std::atomic<uint64_t>[]>> Bitmaps;
-  std::mutex DataMutex;
   uint32_t DataTop = 0;
   uint32_t DataCommitted = 0;
   /// Free block runs as (block count, first block) pairs.
@@ -624,9 +632,8 @@ private:
   std::set<uint32_t>::node_type SpareClass;
   std::unique_ptr<std::atomic<uint64_t>[]> SpareBitmap;
   Part Parts[kPartCount];
-  std::mutex BoxMutex;
+  alignas(kCacheLineSize) std::mutex BoxMutex;
   std::unordered_map<const void *, uint64_t> Boxes;
-  RefHeapDescriptor Desc = {};
 };
 
 /// Owning handle of a heap object. It cannot be copied.
