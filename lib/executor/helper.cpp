@@ -675,7 +675,7 @@ void Executor::cleanNumericVal(ValVariant &Val,
 Expect<Runtime::RefHeap::DataView>
 Executor::getDataView(const RefVariant &Ref,
                       const Runtime::HeapKind Kind) const noexcept {
-  const uint32_t Off = Ref.getOffset();
+  const uint64_t Off = Ref.getOffset();
   if (Off == 0) {
     return Unexpect(Kind == Runtime::HeapKind::Struct
                         ? ErrCode::Value::AccessNullStruct

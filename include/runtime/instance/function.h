@@ -62,7 +62,7 @@ public:
 
   /// Heap offset of this instance. Every function instance lives in a heap
   /// slot, which stores its offset in the instance without a heap lookup.
-  uint32_t getHeapOffset() const noexcept { return HeapOffset; }
+  uint64_t getHeapOffset() const noexcept { return HeapOffset; }
 
 private:
   friend class Runtime::RefHeap;
@@ -216,7 +216,7 @@ private:
                std::unique_ptr<HostFunctionBase>>
       Data;
   std::optional<uint32_t> HostTypeId;
-  uint32_t HeapOffset = 0;
+  uint64_t HeapOffset = 0;
   /// @}
 };
 

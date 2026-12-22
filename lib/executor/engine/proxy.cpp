@@ -56,7 +56,7 @@ template <typename T, typename WireT> struct ProxyWordWire {
 };
 
 template <>
-struct ProxyWire<RefVariant> : ProxyWordWire<RefVariant, uint32_t> {};
+struct ProxyWire<RefVariant> : ProxyWordWire<RefVariant, uint64_t> {};
 template <> struct ProxyWire<ValType> : ProxyWordWire<ValType, uint64_t> {};
 template <> struct ProxyWire<bool> {
   using type = uint32_t;

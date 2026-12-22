@@ -232,7 +232,7 @@ WASMEDGE_CAPI_EXPORT extern WasmEdge_Value WasmEdge_ValueGenFuncRef(
 /// \param Ref the reference to the external object.
 ///
 /// The runtime keeps one entry for each distinct non-null `Ref` until the
-/// process exits, and the number of entries is limited.
+/// process exits, and one process can hold at most 33554432 entries.
 ///
 /// \returns WasmEdge_Value struct with the external reference. If the runtime
 /// cannot store a non-null `Ref`, the result is a null external reference.

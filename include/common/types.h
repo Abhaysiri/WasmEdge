@@ -392,10 +392,10 @@ class FunctionInstance;
 class ExceptionInstance;
 } // namespace Runtime::Instance
 
-/// RefType variant definition. A reference is one 32-bit word, a heap offset
-/// or a tagged i31 value. The type of a non-null reference comes from what the
-/// offset points to, and the type of a null reference comes from where it is
-/// used.
+/// RefType variant definition. A reference is one 64-bit word: a heap offset
+/// with the generation of its object in the high half, or a tagged i31 value.
+/// The type of a non-null reference comes from what the offset points to, and
+/// the type of a null reference comes from where it is used.
 struct RefVariant {
   // Constructors.
   RefVariant() noexcept = default;
@@ -415,11 +415,11 @@ struct RefVariant {
     return make(P);
   }
   // Make a function reference to the function slot at the heap offset `Off`.
-  static RefVariant makeFunc(uint32_t Off) noexcept { return make(Off); }
+  static RefVariant makeFunc(uint64_t Off) noexcept { return make(Off); }
   // Make a struct reference to the data slot at the heap offset `Off`.
-  static RefVariant makeStruct(uint32_t Off) noexcept { return make(Off); }
+  static RefVariant makeStruct(uint64_t Off) noexcept { return make(Off); }
   // Make an array reference to the data slot at the heap offset `Off`.
-  static RefVariant makeArray(uint32_t Off) noexcept { return make(Off); }
+  static RefVariant makeArray(uint64_t Off) noexcept { return make(Off); }
   // Make an exception reference.
   static RefVariant
   makeException(const Runtime::Instance::ExceptionInstance *P) noexcept {
@@ -433,8 +433,8 @@ struct RefVariant {
   // Same as tryMakeExtern, but a full heap gives a null reference.
   WASMEDGE_EXPORT static RefVariant makeExtern(const void *P) noexcept;
 
-  // Getter for the heap offset or the tagged i31 value.
-  uint32_t getOffset() const noexcept { return Word; }
+  // Getter for the heap offset with its generation, or the tagged i31 value.
+  uint64_t getOffset() const noexcept { return Word; }
 
   // Getters for the referenced instance of each kind. A reference that does
   // not hold a live instance of the kind gives null.
@@ -454,7 +454,7 @@ struct RefVariant {
 
   // Make an i31 reference from the low 31 bits of the value.
   static RefVariant makeI31(uint32_t Value) noexcept {
-    return make(((Value & 0x7FFFFFFFU) << 1) | kI31Tag);
+    return make(static_cast<uint64_t>((Value << 1) | kI31Tag));
   }
 
   // Get the 31-bit payload of an i31 reference, or nothing for any other
@@ -464,29 +464,29 @@ struct RefVariant {
     if ((Off & kI31Tag) == 0U) {
       return std::nullopt;
     }
-    return Off >> 1;
+    return static_cast<uint32_t>(Off) >> 1;
   }
 
 private:
   // Heap offset of the object at `P`, or 0 if `P` is not a live heap object.
-  WASMEDGE_EXPORT static uint32_t encode(const void *P) noexcept;
+  WASMEDGE_EXPORT static uint64_t encode(const void *P) noexcept;
 
   // Helper function to make a reference to the object at `P`.
   template <typename T> static RefVariant make(const T *P) noexcept {
-    return make(P != nullptr ? encode(P) : 0U);
+    return make(P != nullptr ? encode(P) : UINT64_C(0));
   }
   // Helper function to make a reference to the heap offset or tagged i31
   // value `Off`.
-  static RefVariant make(uint32_t Off) noexcept {
+  static RefVariant make(uint64_t Off) noexcept {
     RefVariant Ref;
     Ref.Word = Off;
     return Ref;
   }
 
   // Member data.
-  uint32_t Word = 0;
+  uint64_t Word = 0;
 };
-static_assert(sizeof(RefVariant) == sizeof(uint32_t));
+static_assert(sizeof(RefVariant) == sizeof(uint64_t));
 static_assert(std::is_trivially_copyable_v<RefVariant>);
 
 /// ValVariant for all value types.

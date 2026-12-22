@@ -356,7 +356,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     case OpCode::Br_on_null: {
       const auto Label = Instr.getJump().TargetIndex;
       auto Value = stackPop();
-      auto Cond = Builder.createICmpEQ(Value, LLContext.getInt32(0));
+      auto Cond = Builder.createICmpEQ(Value, LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_null.end");
       Builder.createCondBr(Cond, getLabel(Label), Next);
@@ -366,7 +366,7 @@ Expect<void> FunctionCompiler::compile(AST::InstrView Instrs) noexcept {
     }
     case OpCode::Br_on_non_null: {
       const auto Label = Instr.getJump().TargetIndex;
-      auto Cond = Builder.createICmpNE(Stack.back(), LLContext.getInt32(0));
+      auto Cond = Builder.createICmpNE(Stack.back(), LLContext.getInt64(0));
       setLableJumpPHI(Label);
       auto Next =
           LLVM::BasicBlock::create(LLContext, F.Fn, "br_on_non_null.end");
@@ -1422,7 +1422,7 @@ void FunctionCompiler::compileThrowRefOp() noexcept {
   auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "throw_ref.ok");
   auto IsRefNotNull =
-      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt32(0)));
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullException));
   Builder.positionAtEnd(OkBB);
@@ -1541,7 +1541,7 @@ void FunctionCompiler::compileCallOp(const unsigned int FuncIndex) noexcept {
 }
 
 LLVM::Value
-FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
+FunctionCompiler::compileFuncSlotDecode(LLVM::Value Ref,
                                         LLVM::BasicBlock SlowBB) noexcept {
   using Runtime::HeapKind;
   using Runtime::RefHeap;
@@ -1554,6 +1554,9 @@ FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
                                            LLContext.getInt64(Field)),
                 Ty.getPointerTo()));
   };
+  auto Off = Builder.createTrunc(Ref, Context.Int32Ty);
+  auto Generation = Builder.createTrunc(
+      Builder.createLShr(Ref, LLContext.getInt64(32)), Context.Int32Ty);
   auto Rel = Builder.createSub(
       Off, LLContext.getInt32(RefHeap::getPartBase(HeapKind::Function)));
   auto Top = Builder.createLoad(
@@ -1565,14 +1568,18 @@ FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
       Builder.createICmpULT(Rel, Top),
       Builder.createICmpEQ(
           Builder.createAnd(
-              Rel,
-              LLContext.getInt32(RefHeap::getSlotSize(HeapKind::Function) - 1)),
+              Rel, LLContext.getInt32(
+                       RefHeap::getSlotStride(HeapKind::Function) - 1)),
           LLContext.getInt32(0)));
   auto InPartBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.in_part");
   Builder.createCondBr(Builder.createLikely(InPart), InPartBB, SlowBB);
   Builder.positionAtEnd(InPartBB);
 
-  auto Raw = Builder.createAnd(Off, LLContext.getInt32(~RefHeap::kTagObject));
+  auto Pos = Builder.createShl(
+      Builder.createZExt(
+          Builder.createAnd(Off, LLContext.getInt32(~RefHeap::kTagObject)),
+          Context.Int64Ty),
+      LLContext.getInt64(RefHeap::kObjectShift));
   assuming(Context.HeapMode);
   Context.DecodesHeapOffsets = true;
   LLVM::Value SlotPtr;
@@ -1580,7 +1587,7 @@ FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
     SlotPtr = Builder.createInBoundsGEP1(
         Context.Int8Ty,
         LoadDesc(offsetof(RefHeapDescriptor, ObjectBase), Context.Int8PtrTy),
-        Builder.createZExt(Raw, Context.Int64Ty));
+        Pos);
   } else {
     auto Table =
         LoadDesc(offsetof(RefHeapDescriptor, ObjectTable), Context.Int8PtrTy);
@@ -1589,28 +1596,27 @@ FunctionCompiler::compileFuncSlotDecode(LLVM::Value Off,
         Builder.createInBoundsGEP1(
             Context.Int8PtrTy,
             Builder.createBitCast(Table, Context.Int8PtrPtrTy),
-            Builder.createZExt(
-                Builder.createLShr(Raw,
-                                   LLContext.getInt32(RefHeap::kChunkShift)),
-                Context.Int64Ty)));
+            Builder.createLShr(Pos, LLContext.getInt64(RefHeap::kChunkShift))));
     Entry.setOrdering(LLVMAtomicOrderingMonotonic);
     Entry.setAlignment(alignof(void *));
     SlotPtr = Builder.createInBoundsGEP1(
         Context.Int8Ty, Entry,
-        Builder.createZExt(
-            Builder.createAnd(Raw, LLContext.getInt32(RefHeap::kChunkSize - 1)),
-            Context.Int64Ty));
+        Builder.createAnd(Pos, LLContext.getInt64(RefHeap::kChunkSize - 1)));
   }
   auto Live = Builder.createLoad(
-      Context.Int8Ty,
-      Builder.createInBoundsGEP1(
-          Context.Int8Ty, SlotPtr,
-          LLContext.getInt64(offsetof(Runtime::HeapHeader, Live))));
+      Context.Int32Ty,
+      Builder.createBitCast(
+          Builder.createInBoundsGEP1(
+              Context.Int8Ty, SlotPtr,
+              LLContext.getInt64(offsetof(Runtime::HeapHeader, Generation))),
+          Context.Int32PtrTy));
   Live.setOrdering(LLVMAtomicOrderingAcquire);
-  Live.setAlignment(1);
+  Live.setAlignment(4);
   auto LiveBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_i.live");
   Builder.createCondBr(
-      Builder.createLikely(Builder.createICmpNE(Live, LLContext.getInt8(0))),
+      Builder.createLikely(Builder.createAnd(
+          Builder.createICmpEQ(Live, Generation),
+          Builder.createICmpNE(Generation, LLContext.getInt32(0)))),
       LiveBB, SlowBB);
   Builder.positionAtEnd(LiveBB);
   return Builder.createInBoundsGEP1(
@@ -2024,7 +2030,7 @@ void FunctionCompiler::compileCallRefOp(const unsigned int TypeIndex) noexcept {
   auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.ref_not_null");
   auto IsRefNotNull =
-      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt32(0)));
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullFunc));
   Builder.positionAtEnd(OkBB);
@@ -2129,7 +2135,7 @@ void FunctionCompiler::compileReturnCallRefOp(
   auto Ref = stackPop();
   auto OkBB = LLVM::BasicBlock::create(LLContext, F.Fn, "c_r.ref_not_null");
   auto IsRefNotNull =
-      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt32(0)));
+      Builder.createLikely(Builder.createICmpNE(Ref, LLContext.getInt64(0)));
   Builder.createCondBr(IsRefNotNull, OkBB,
                        getTrapBB(ErrCode::Value::AccessNullFunc));
   Builder.positionAtEnd(OkBB);

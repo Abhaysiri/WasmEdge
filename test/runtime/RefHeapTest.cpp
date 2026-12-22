@@ -45,8 +45,13 @@
 namespace {
 using WasmEdge::Runtime::RefHeap;
 
+/// Slot offset of a reference word, without the generation.
+constexpr uint32_t slotOf(uint64_t Off) noexcept {
+  return RefHeap::getSlotOffset(Off);
+}
+
 /// Address of `Size` bytes at `Pos` in the live data slot at `Off`, or null.
-uint8_t *dataSpan(const RefHeap &Heap, uint32_t Off, uint64_t Pos,
+uint8_t *dataSpan(const RefHeap &Heap, uint64_t Off, uint64_t Pos,
                   uint64_t Size) {
   const auto *Header = Heap.getHeader(Off);
   if (Header == nullptr) {
@@ -57,7 +62,7 @@ uint8_t *dataSpan(const RefHeap &Heap, uint32_t Off, uint64_t Pos,
 }
 
 template <typename T>
-std::optional<T> loadData(const RefHeap &Heap, uint32_t Off, uint32_t Pos) {
+std::optional<T> loadData(const RefHeap &Heap, uint64_t Off, uint32_t Pos) {
   const auto *P = dataSpan(Heap, Off, Pos, sizeof(T));
   if (P == nullptr) {
     return std::nullopt;
@@ -68,7 +73,7 @@ std::optional<T> loadData(const RefHeap &Heap, uint32_t Off, uint32_t Pos) {
 }
 
 template <typename T>
-bool storeData(const RefHeap &Heap, uint32_t Off, uint32_t Pos, T V) {
+bool storeData(const RefHeap &Heap, uint64_t Off, uint32_t Pos, T V) {
   auto *P = dataSpan(Heap, Off, Pos, sizeof(T));
   if (P == nullptr) {
     return false;
@@ -85,14 +90,14 @@ struct Counted {
 };
 
 struct Probe {
-  Probe(WasmEdge::Runtime::RefHeap &H, uint32_t &Built,
-        uint32_t &Destroyed) noexcept
+  Probe(WasmEdge::Runtime::RefHeap &H, uint64_t &Built,
+        uint64_t &Destroyed) noexcept
       : Heap(H), SeenAtDestroy(Destroyed) {
     Built = Heap.getOffset(this);
   }
   ~Probe() noexcept { SeenAtDestroy = Heap.getOffset(this); }
   WasmEdge::Runtime::RefHeap &Heap;
-  uint32_t &SeenAtDestroy;
+  uint64_t &SeenAtDestroy;
 };
 
 class Hidden {
@@ -141,6 +146,18 @@ namespace WasmEdge::Runtime {
 struct RefHeapTestAccess {
   static void setPageOps(RefHeap &Heap, RefHeap::PageOps Pages) noexcept {
     Heap.Pages = Pages;
+  }
+  /// Set the last generation of the free object slot at `Off`, or of the
+  /// block of the data slot at `Off`.
+  static void setGeneration(RefHeap &Heap, uint64_t Off,
+                            uint32_t Generation) noexcept {
+    const uint32_t SlotOff = RefHeap::getSlotOffset(Off);
+    if (RefHeap::isObjectOffset(Off)) {
+      reinterpret_cast<HeapHeader *>(Heap.getObjectAddr(SlotOff))->Length =
+          Generation;
+    } else {
+      Heap.Blocks[SlotOff / RefHeap::kBlockSize].Generation = Generation;
+    }
   }
 };
 
@@ -244,7 +261,7 @@ public:
   using ModuleInstance::newStruct;
 };
 
-static const void *boxedHost(const RefHeap &Heap, uint32_t Off) noexcept {
+static const void *boxedHost(const RefHeap &Heap, uint64_t Off) noexcept {
   const auto *Box = static_cast<const WasmEdge::Runtime::ExternBox *>(
       Heap.decodeObject(HeapKind::ExternBox, Off));
   return Box != nullptr ? Box->Host : nullptr;
@@ -258,15 +275,13 @@ TEST(RefHeapTest, HeaderLayout) {
   EXPECT_EQ(sizeof(HeapHeader), 32U);
   EXPECT_EQ(alignof(HeapHeader), 16U);
   EXPECT_EQ(offsetof(HeapHeader, Kind), 0U);
-  EXPECT_EQ(offsetof(HeapHeader, Live), 1U);
-  EXPECT_EQ(offsetof(HeapHeader, Reserved0), 2U);
   EXPECT_EQ(offsetof(HeapHeader, SelfOffset), 4U);
   EXPECT_EQ(offsetof(HeapHeader, TypeId), 8U);
   EXPECT_EQ(offsetof(HeapHeader, Length), 12U);
   EXPECT_EQ(offsetof(HeapHeader, RefCount), 16U);
   EXPECT_EQ(offsetof(HeapHeader, AllNext), 20U);
   EXPECT_EQ(offsetof(HeapHeader, GrayNext), 24U);
-  EXPECT_EQ(offsetof(HeapHeader, Reserved1), 28U);
+  EXPECT_EQ(offsetof(HeapHeader, Generation), 28U);
 }
 
 TEST(RefHeapTest, DataSlot) {
@@ -307,7 +322,7 @@ TEST(RefHeapTest, DataSlot) {
     ASSERT_NE(Header, nullptr);
     EXPECT_EQ(reinterpret_cast<uint8_t *>(Header), Span);
     EXPECT_EQ(Header->Kind, HeapKind::Struct);
-    EXPECT_EQ(Header->SelfOffset, *A);
+    EXPECT_EQ(Header->SelfOffset, slotOf(*A));
 
     EXPECT_EQ(dataSpan(*Heap, *A, 0, 4096), nullptr);
     EXPECT_FALSE(dataSpan(*Heap, *A + 16, 0, 16));
@@ -318,7 +333,7 @@ TEST(RefHeapTest, DataSlot) {
     EXPECT_EQ(Heap->getHeader(*A), nullptr);
     auto C = Heap->allocate(HeapKind::Struct, 48);
     ASSERT_TRUE(C);
-    EXPECT_EQ(*C, *A);
+    EXPECT_EQ(slotOf(*C), slotOf(*A));
   }
 
   // A large slot spans several blocks and ends at its size.
@@ -335,7 +350,7 @@ TEST(RefHeapTest, DataSlot) {
 
     Heap->free(*A);
     EXPECT_FALSE(dataSpan(*Heap, *A, 0, 16));
-    std::vector<uint32_t> Small;
+    std::vector<uint64_t> Small;
     for (uint32_t I = 0; I < 65536 / 64; ++I) {
       auto S = Heap->allocate(HeapKind::Struct, 64);
       ASSERT_TRUE(S);
@@ -359,7 +374,7 @@ TEST(RefHeapTest, DataSlot) {
     Heap->free(*A);
     auto B = Heap->allocate(HeapKind::Array, 200000);
     ASSERT_TRUE(B);
-    EXPECT_EQ(*B, *A);
+    EXPECT_EQ(slotOf(*B), slotOf(*A));
     Bytes = dataSpan(*Heap, *B, sizeof(HeapHeader), Payload);
     ASSERT_NE(Bytes, nullptr);
     EXPECT_TRUE(std::all_of(Bytes, Bytes + Payload,
@@ -397,22 +412,32 @@ TEST(RefHeapTest, DataSlot) {
     }
     EXPECT_FALSE(dataSpan(*Heap, *D | RefHeap::kTagObject, 0, 1));
 
-    std::set<uint32_t> Live;
+    std::set<uint64_t> Live;
     for (int I = 0; I < 3; ++I) {
       auto F = Heap->allocate(HeapKind::Function, 64);
       ASSERT_TRUE(F);
       Live.insert(*F);
     }
-    const uint32_t First = *Live.begin();
-    for (uint32_t Off = First - 2; Off < First - 2 + 65536; Off += 2) {
+    const uint64_t First = *Live.begin();
+    for (uint64_t Off = First - 2; Off < First - 2 + 65536; Off += 2) {
       const bool Found = Heap->decodeObject(HeapKind::Function, Off) != nullptr;
       ASSERT_EQ(Found, Live.count(Off) == 1) << Off;
     }
-    for (uint32_t Off = 0; Off < UINT32_C(1) << 30; Off += UINT32_C(1) << 20) {
-      ASSERT_EQ(Heap->decodeObject(HeapKind::Function, Off | 2), nullptr);
+    for (const uint32_t Generation : {0U, 2U, UINT32_MAX}) {
+      const auto Off = RefHeap::makeWord(slotOf(First), Generation);
+      EXPECT_EQ(Heap->decodeObject(HeapKind::Function, Off), nullptr);
+      EXPECT_FALSE(
+          dataSpan(*Heap, RefHeap::makeWord(slotOf(*D), Generation), 0, 1));
     }
-    EXPECT_EQ(Heap->getHeader(UINT32_C(0xFFFFFFF2)), nullptr);
-    EXPECT_EQ(Heap->getHeader(UINT32_C(0x7FFFFFF0)), nullptr);
+    for (uint32_t Off = UINT32_C(1) << 20; Off < UINT32_C(1) << 31;
+         Off += UINT32_C(1) << 20) {
+      const auto Word = RefHeap::makeWord(Off | RefHeap::kTagObject, 1U);
+      ASSERT_EQ(Heap->decodeObject(HeapKind::Function, Word), nullptr);
+    }
+    for (const uint32_t Off :
+         {UINT32_C(0xFFFFFFF2), UINT32_C(0x7FFFFFF0), UINT32_C(0x7FFFFFF2)}) {
+      EXPECT_EQ(Heap->getHeader(RefHeap::makeWord(Off, 1U)), nullptr) << Off;
+    }
   }
 
   // An allocation past the heap limits reports RefHeapFull.
@@ -446,7 +471,7 @@ TEST(RefHeapTest, DataSlot) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, UINT64_C(1) << 30});
     ASSERT_TRUE(Heap) << "heap creation failed";
-    std::vector<uint32_t> Small;
+    std::vector<uint64_t> Small;
     while (auto S = Heap->allocate(HeapKind::Struct, 64)) {
       Small.push_back(*S);
     }
@@ -471,24 +496,25 @@ TEST(RefHeapTest, DataSlot) {
     EXPECT_EQ(Heap->getMode(), HeapMode::Chunk);
     auto S = Heap->allocate(HeapKind::Struct, 64);
     ASSERT_TRUE(S);
-    EXPECT_EQ(*S, UINT32_C(1) << 16);
+    EXPECT_EQ(slotOf(*S), UINT32_C(1) << 16);
     const uint32_t Size = 20 * 65536;
     auto A = Heap->allocate(HeapKind::Array, Size);
     ASSERT_TRUE(A);
-    EXPECT_EQ(*A, RefHeap::kChunkSize);
+    EXPECT_EQ(slotOf(*A), RefHeap::kChunkSize);
     auto Span = dataSpan(*Heap, *A, 0, Size);
     ASSERT_TRUE(Span);
-    std::memset(Span, 0x5A, Size);
+    std::memset(Span + sizeof(HeapHeader), 0x5A, Size - sizeof(HeapHeader));
     auto Last = loadData<uint8_t>(*Heap, *A, Size - 1);
     ASSERT_TRUE(Last);
     EXPECT_EQ(*Last, 0x5AU);
     EXPECT_FALSE(dataSpan(*Heap, *A, 0, Size + 65536));
     auto B = Heap->allocate(HeapKind::Array, 10 * 65536);
     ASSERT_TRUE(B);
-    EXPECT_EQ(*B, UINT32_C(2) << 16);
+    EXPECT_EQ(slotOf(*B), UINT32_C(2) << 16);
     auto BSpan = dataSpan(*Heap, *B, 0, 10 * 65536);
     ASSERT_TRUE(BSpan);
-    std::memset(BSpan, 0x3C, 10 * 65536);
+    std::memset(BSpan + sizeof(HeapHeader), 0x3C,
+                10 * 65536 - sizeof(HeapHeader));
     EXPECT_EQ(Heap->getOffset(BSpan + sizeof(HeapHeader)), *B);
   }
 }
@@ -522,7 +548,7 @@ TEST(RefHeapTest, ObjectSlot) {
     ASSERT_NE(Header, nullptr);
     EXPECT_EQ(reinterpret_cast<uint8_t *>(Header) + sizeof(HeapHeader), Obj);
     EXPECT_EQ(Header->Kind, HeapKind::Function);
-    EXPECT_EQ(Header->SelfOffset, *A);
+    EXPECT_EQ(Header->SelfOffset, slotOf(*A));
     EXPECT_EQ(Header->RefCount.load(), 1U);
     EXPECT_EQ(Heap->getOffset(Obj), *A);
 
@@ -558,20 +584,21 @@ TEST(RefHeapTest, ObjectSlot) {
     auto Heap = makeHeap(HeapMode::Chunk);
     ASSERT_TRUE(Heap) << "heap creation failed";
     const uint32_t PerChunk = RefHeap::kChunkSize / 256;
-    std::vector<uint32_t> Offs;
+    std::vector<uint64_t> Offs;
     for (uint32_t I = 0; I <= PerChunk; ++I) {
       auto F = Heap->allocate(HeapKind::Function, 256);
       ASSERT_TRUE(F) << I;
       Offs.push_back(*F);
     }
-    EXPECT_EQ(Offs.back() - Offs.front(), RefHeap::kChunkSize);
-    for (const uint32_t Off : {Offs.front(), Offs[PerChunk - 1], Offs.back()}) {
+    EXPECT_EQ(slotOf(Offs.back()) - slotOf(Offs.front()),
+              RefHeap::kChunkSize >> RefHeap::kObjectShift);
+    for (const uint64_t Off : {Offs.front(), Offs[PerChunk - 1], Offs.back()}) {
       auto *Obj =
           static_cast<uint8_t *>(Heap->decodeObject(HeapKind::Function, Off));
       ASSERT_NE(Obj, nullptr) << Off;
       std::memset(Obj, 0x11, 256 - sizeof(HeapHeader));
       EXPECT_EQ(Heap->getOffset(Obj), Off);
-      EXPECT_EQ(Heap->getHeader(Off)->SelfOffset, Off);
+      EXPECT_EQ(Heap->getHeader(Off)->SelfOffset, slotOf(Off));
     }
     auto *Last = static_cast<uint8_t *>(
         Heap->decodeObject(HeapKind::Function, Offs[PerChunk - 1]));
@@ -588,14 +615,16 @@ TEST(RefHeapTest, ObjectSlot) {
     int Count = 0;
     auto P = Heap->makeUnique<Counted>(Count, UINT64_C(4));
     ASSERT_TRUE(P);
-    const uint32_t Off = P->getOffset();
+    const uint64_t Off = P->getOffset();
     const auto &D = Heap->getDescriptor();
     ASSERT_NE(D.FuncTop, nullptr);
-    const uint32_t Rel = Off - RefHeap::getPartBase(HeapKind::Function);
-    const uint32_t SlotSize = RefHeap::getSlotSize(HeapKind::Function);
+    const uint32_t Rel = slotOf(Off) - RefHeap::getPartBase(HeapKind::Function);
+    const uint32_t Stride = RefHeap::getSlotStride(HeapKind::Function);
     EXPECT_LT(Rel, D.FuncTop->load());
-    EXPECT_EQ(Rel % SlotSize, 0U);
-    const uint32_t Raw = Off & ~RefHeap::kTagObject;
+    EXPECT_EQ(Rel % Stride, 0U);
+    const uint64_t Raw =
+        static_cast<uint64_t>(slotOf(Off) & ~RefHeap::kTagObject)
+        << RefHeap::kObjectShift;
     uint8_t *Slot = nullptr;
     if (Mode == HeapMode::Flat) {
       ASSERT_NE(D.ObjectBase, nullptr);
@@ -609,7 +638,72 @@ TEST(RefHeapTest, ObjectSlot) {
     }
     EXPECT_EQ(static_cast<void *>(Slot + sizeof(HeapHeader)),
               static_cast<void *>(P->get()));
-    EXPECT_GE(D.FuncTop->load(), Rel + SlotSize);
+    EXPECT_GE(D.FuncTop->load(), Rel + Stride);
+    EXPECT_EQ(reinterpret_cast<const HeapHeader *>(Slot)->Generation.load(),
+              RefHeap::getGeneration(Off));
+  }
+}
+
+TEST(RefHeapTest, Generation) {
+  // Test the generation of the heap slots.
+  //
+  //   1.  The word of a released object does not find the next object.
+  //   2.  A second free of a word does not free the next object.
+  //   3.  A slot is not used again after its last generation.
+
+  const std::vector<HeapMode> Modes = supportedModes();
+  if (Modes.empty()) {
+    GTEST_SKIP() << "this host supports no heap address mode";
+  }
+  struct Slot {
+    HeapKind Kind;
+    uint64_t Size;
+  };
+  const std::array<Slot, 5> Slots = {{{HeapKind::Function, 64},
+                                      {HeapKind::Exception, 64},
+                                      {HeapKind::ExternBox, 40},
+                                      {HeapKind::Struct, 64},
+                                      {HeapKind::Array, 2 * 65536}}};
+
+  for (const HeapMode Mode : Modes) {
+    SCOPED_TRACE(modeName(Mode));
+    for (const auto &[Kind, Size] : Slots) {
+      SCOPED_TRACE(static_cast<uint32_t>(Kind));
+      auto Heap = makeHeap(Mode);
+      ASSERT_TRUE(Heap) << "heap creation failed";
+
+      // The word of a released object does not find the next object.
+      auto A = Heap->allocate(Kind, Size);
+      ASSERT_TRUE(A);
+      Heap->free(*A);
+      auto B = Heap->allocate(Kind, Size);
+      ASSERT_TRUE(B);
+      EXPECT_EQ(slotOf(*A), slotOf(*B));
+      EXPECT_NE(*A, *B);
+      EXPECT_EQ(Heap->getHeader(*A), nullptr);
+      EXPECT_NE(Heap->getHeader(*B), nullptr);
+
+      // A second free of a word does not free the next object.
+      Heap->free(*A);
+      EXPECT_NE(Heap->getHeader(*B), nullptr);
+
+      // A slot is not used again after its last generation.
+      Heap->free(*B);
+      Runtime::RefHeapTestAccess::setGeneration(*Heap, *B, UINT32_MAX - 1);
+      auto Last = Heap->allocate(Kind, Size);
+      ASSERT_TRUE(Last);
+      EXPECT_EQ(slotOf(*Last), slotOf(*B));
+      EXPECT_EQ(RefHeap::getGeneration(*Last), UINT32_MAX);
+      EXPECT_NE(Heap->getHeader(*Last), nullptr);
+      Heap->free(*Last);
+      EXPECT_EQ(Heap->getHeader(*Last), nullptr);
+      for (int I = 0; I < 4; ++I) {
+        auto Next = Heap->allocate(Kind, Size);
+        ASSERT_TRUE(Next);
+        EXPECT_NE(slotOf(*Next), slotOf(*Last));
+        EXPECT_NE(Heap->getHeader(*Next), nullptr);
+      }
+    }
   }
 }
 
@@ -644,7 +738,7 @@ TEST(RefHeapTest, NoAllocationNeeded) {
     AllowedNews = -1;
     EXPECT_EQ(NewCount, Before);
     ASSERT_TRUE(B);
-    EXPECT_EQ(*B >> 16, *A >> 16);
+    EXPECT_EQ(slotOf(*B) >> 16, slotOf(*A) >> 16);
   }
 
   // A free in a partly used block needs no allocation.
@@ -666,7 +760,7 @@ TEST(RefHeapTest, NoAllocationNeeded) {
     EXPECT_EQ(Heap->getHeader(*A), nullptr);
     auto Again = Heap->allocate(HeapKind::Struct, 64);
     ASSERT_TRUE(Again);
-    EXPECT_EQ(*Again, *A);
+    EXPECT_EQ(slotOf(*Again), slotOf(*A));
   }
 
   // The reuse of a freed data slot needs no allocation.
@@ -684,7 +778,7 @@ TEST(RefHeapTest, NoAllocationNeeded) {
       AllowedNews = -1;
       EXPECT_EQ(NewCount, Before) << Size;
       ASSERT_TRUE(Again) << Size;
-      EXPECT_EQ(*Again, *First) << Size;
+      EXPECT_EQ(slotOf(*Again), slotOf(*First)) << Size;
     }
   }
 
@@ -708,7 +802,7 @@ TEST(RefHeapTest, NoAllocationNeeded) {
     EXPECT_EQ(Heap->getHeader(*B), nullptr);
     auto Joined = Heap->allocate(HeapKind::Array, 4 * 65536);
     ASSERT_TRUE(Joined);
-    EXPECT_EQ(*Joined, *A);
+    EXPECT_EQ(slotOf(*Joined), slotOf(*A));
   }
 
   // The free of object slots needs no allocation.
@@ -716,7 +810,7 @@ TEST(RefHeapTest, NoAllocationNeeded) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode, RefHeap::Limits{4 * 65536, 65536});
     ASSERT_TRUE(Heap) << "heap creation failed";
-    std::vector<uint32_t> Offs;
+    std::vector<uint64_t> Offs;
     Offs.reserve(65536 / RefHeap::getSlotSize(HeapKind::Function));
     while (auto Off = Heap->allocate(HeapKind::Function, 64)) {
       Offs.push_back(*Off);
@@ -789,7 +883,7 @@ TEST(RefHeapTest, AllocationFailure) {
     EXPECT_EQ(First.error(), ErrCode::Value::RefHeapFull);
 
     for (int N = 1; N < 16; ++N) {
-      std::vector<uint32_t> Offs;
+      std::vector<uint64_t> Offs;
       Offs.reserve(4);
       AllowedNews = N;
       for (const uint64_t Size :
@@ -818,7 +912,7 @@ TEST(RefHeapTest, AllocationFailure) {
     EXPECT_FALSE(dataSpan(*Fresh, *Large, 0, 32));
     auto Again = Fresh->allocate(HeapKind::Array, 2 * 65536);
     ASSERT_TRUE(Again);
-    EXPECT_EQ(*Again, *Large);
+    EXPECT_EQ(slotOf(*Again), slotOf(*Large));
     auto Small = Fresh->allocate(HeapKind::Struct, 64);
     ASSERT_TRUE(Small);
     AllowedNews = 0;
@@ -827,7 +921,7 @@ TEST(RefHeapTest, AllocationFailure) {
     EXPECT_EQ(Fresh->getHeader(*Small), nullptr);
     auto Block = Fresh->allocate(HeapKind::Array, 65536);
     ASSERT_TRUE(Block);
-    EXPECT_EQ(*Block, *Small);
+    EXPECT_EQ(slotOf(*Block), slotOf(*Small));
   }
 
   // A free without memory waits for the next free.
@@ -835,7 +929,7 @@ TEST(RefHeapTest, AllocationFailure) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode, RefHeap::Limits{17 * 65536, 65536});
     ASSERT_TRUE(Heap) << "heap creation failed";
-    std::vector<uint32_t> Offs;
+    std::vector<uint64_t> Offs;
     Offs.reserve(8);
     while (auto Off = Heap->allocate(HeapKind::Array, 2 * 65536)) {
       Offs.push_back(*Off);
@@ -871,16 +965,16 @@ TEST(RefHeapTest, AllocationFailure) {
     auto Heap = makeHeap(Mode);
     ASSERT_TRUE(Heap) << "heap creation failed";
     Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
-    std::vector<uint32_t> Offs;
+    std::vector<uint64_t> Offs;
     for (const uint64_t Size : {PlainSize, BigSize, PlainSize, PlainSize,
                                 FillSize, PlainSize, BigSize}) {
       auto Off = Heap->allocate(HeapKind::Array, Size);
       ASSERT_TRUE(Off);
       Offs.push_back(*Off);
     }
-    const uint32_t Big = Offs[1];
-    const uint32_t Isolated = Offs[3];
-    const uint32_t Last = Offs[6];
+    const uint64_t Big = Offs[1];
+    const uint64_t Isolated = Offs[3];
+    const uint64_t Last = Offs[6];
 
     FailingPageSize = BigSize;
     Heap->free(Offs[5]);
@@ -896,7 +990,7 @@ TEST(RefHeapTest, AllocationFailure) {
 
     auto Reused = Heap->allocate(HeapKind::Array, BigSize);
     ASSERT_TRUE(Reused);
-    EXPECT_EQ(*Reused, Big);
+    EXPECT_EQ(slotOf(*Reused), slotOf(Big));
     EXPECT_EQ(RecommitCalls, 2U);
   }
 
@@ -911,17 +1005,17 @@ TEST(RefHeapTest, AllocationFailure) {
     auto Heap = makeHeap(Mode);
     ASSERT_TRUE(Heap) << "heap creation failed";
     Runtime::RefHeapTestAccess::setPageOps(*Heap, {&fakeReset, &fakeRecommit});
-    std::vector<uint32_t> Offs;
+    std::vector<uint64_t> Offs;
     for (const uint64_t Size :
          {PlainSize, PlainSize, BigSize, PlainSize, PlainSize, PlainSize}) {
       auto Off = Heap->allocate(HeapKind::Array, Size);
       ASSERT_TRUE(Off);
       Offs.push_back(*Off);
     }
-    const uint32_t Isolated = Offs[0];
-    const uint32_t Big = Offs[2];
-    const uint32_t Next = Offs[4];
-    const uint32_t Joining = Offs[5];
+    const uint64_t Isolated = Offs[0];
+    const uint64_t Big = Offs[2];
+    const uint64_t Next = Offs[4];
+    const uint64_t Joining = Offs[5];
 
     FailingPageSize = BigSize;
     Heap->free(Offs[3]);
@@ -937,11 +1031,11 @@ TEST(RefHeapTest, AllocationFailure) {
     AllowedNews = -1;
     EXPECT_EQ(RecommitCalls, 1U);
     ASSERT_TRUE(Run);
-    EXPECT_EQ(*Run, Big);
+    EXPECT_EQ(slotOf(*Run), slotOf(Big));
 
     auto Reused = Heap->allocate(HeapKind::Array, PlainSize);
     ASSERT_TRUE(Reused);
-    EXPECT_EQ(*Reused, Isolated);
+    EXPECT_EQ(slotOf(*Reused), slotOf(Isolated));
   }
 }
 
@@ -981,13 +1075,13 @@ TEST(RefHeapTest, DecommittedPages) {
     Heap->free(*Big);
     auto Other = Heap->allocate(HeapKind::Array, SmallSize);
     ASSERT_TRUE(Other);
-    EXPECT_NE(*Other, *Small);
-    EXPECT_NE(*Other, *Big);
+    EXPECT_NE(slotOf(*Other), slotOf(*Small));
+    EXPECT_NE(slotOf(*Other), slotOf(*Big));
 
     FailingPageSize = BigSize;
     auto Reused = Heap->allocate(HeapKind::Array, SmallSize);
     ASSERT_TRUE(Reused);
-    EXPECT_EQ(*Reused, *Small);
+    EXPECT_EQ(slotOf(*Reused), slotOf(*Small));
     auto *Bytes = dataSpan(*Heap, *Reused, sizeof(HeapHeader),
                            SmallSize - sizeof(HeapHeader));
     ASSERT_NE(Bytes, nullptr);
@@ -997,7 +1091,7 @@ TEST(RefHeapTest, DecommittedPages) {
     FailingPageSize = UINT64_MAX;
     auto BigReused = Heap->allocate(HeapKind::Array, BigSize);
     ASSERT_TRUE(BigReused);
-    EXPECT_EQ(*BigReused, *Big);
+    EXPECT_EQ(slotOf(*BigReused), slotOf(*Big));
     Bytes = dataSpan(*Heap, *BigReused, sizeof(HeapHeader),
                      BigSize - sizeof(HeapHeader));
     ASSERT_NE(Bytes, nullptr);
@@ -1024,7 +1118,7 @@ TEST(RefHeapTest, Threads) {
     auto Heap = makeHeap(Mode);
     ASSERT_TRUE(Heap) << "heap creation failed";
     constexpr int kThreads = 4;
-    std::vector<std::vector<uint32_t>> Kept(kThreads);
+    std::vector<std::vector<uint64_t>> Kept(kThreads);
     std::vector<std::thread> Workers;
     for (int T = 0; T < kThreads; ++T) {
       Workers.emplace_back([&, T]() {
@@ -1048,7 +1142,7 @@ TEST(RefHeapTest, Threads) {
     for (auto &W : Workers) {
       W.join();
     }
-    std::set<uint32_t> All;
+    std::set<uint64_t> All;
     size_t Count = 0;
     for (auto &V : Kept) {
       Count += V.size();
@@ -1069,13 +1163,13 @@ TEST(RefHeapTest, Threads) {
     for (int Round = 0; Round < 10; ++Round) {
       auto Heap = makeHeap(Mode);
       ASSERT_TRUE(Heap) << "heap creation failed";
-      std::atomic<uint32_t> Probe{0};
+      std::atomic<uint64_t> Probe{0};
       std::atomic<bool> Stop{false};
       std::atomic<uint32_t> Hits{0};
       std::atomic<uint32_t> Probes{0};
       std::thread Reader([&]() {
         while (!Stop.load(std::memory_order_relaxed)) {
-          const uint32_t Off = Probe.load(std::memory_order_relaxed);
+          const uint64_t Off = Probe.load(std::memory_order_relaxed);
           if (Off != 0) {
             if (dataSpan(*Heap, Off, 65536, 1)) {
               Hits.fetch_add(1, std::memory_order_relaxed);
@@ -1119,7 +1213,7 @@ TEST(RefHeapTest, Threads) {
     constexpr uint32_t kThreads = 8;
     constexpr uint32_t kHosts = 64;
     std::vector<uint64_t> Hosts(kHosts);
-    std::vector<std::vector<uint32_t>> Seen(kThreads);
+    std::vector<std::vector<uint64_t>> Seen(kThreads);
     std::vector<std::thread> Workers;
     for (uint32_t T = 0; T < kThreads; ++T) {
       Workers.emplace_back([&, T] {
@@ -1169,7 +1263,7 @@ TEST(RefHeapTest, UniqueHeapPtr) {
       ASSERT_TRUE(P);
       ASSERT_TRUE(*P);
       EXPECT_EQ((*P)->Value, 42U);
-      const uint32_t Off = P->getOffset();
+      const uint64_t Off = P->getOffset();
       EXPECT_EQ(Heap->decodeObject(HeapKind::Function, Off), P->get());
 
       Runtime::UniqueHeapPtr<Counted> Q = std::move(*P);
@@ -1206,18 +1300,18 @@ TEST(RefHeapTest, UniqueHeapPtr) {
     SCOPED_TRACE(modeName(Mode));
     auto Heap = makeHeap(Mode);
     ASSERT_TRUE(Heap) << "heap creation failed";
-    uint32_t Built = 1;
-    uint32_t Destroyed = 1;
+    uint64_t Built = 1;
+    uint64_t Destroyed = 1;
     auto P = Heap->makeUnique<Probe>(*Heap, Built, Destroyed);
     ASSERT_TRUE(P);
     EXPECT_EQ(Built, 0U);
-    const uint32_t Off = P->getOffset();
+    const uint64_t Off = P->getOffset();
     P->reset();
     EXPECT_EQ(Destroyed, 0U);
     EXPECT_EQ(Heap->decodeObject(HeapKind::Function, Off), nullptr);
     auto Q = Heap->allocate(HeapKind::Function, 64);
     ASSERT_TRUE(Q);
-    EXPECT_EQ(*Q, Off);
+    EXPECT_EQ(slotOf(*Q), slotOf(Off));
     Heap->free(Off);
     Heap->free(Off);
     auto R1 = Heap->allocate(HeapKind::Function, 64);
@@ -1247,7 +1341,7 @@ TEST(RefHeapTest, UniqueHeapPtr) {
     int Count = 0;
     auto P = Heap->makeUnique<Counted>(Count, UINT64_C(9));
     ASSERT_TRUE(P);
-    const uint32_t Off = P->getOffset();
+    const uint64_t Off = P->getOffset();
     Counted *Raw = P->release();
     EXPECT_FALSE(*P);
     EXPECT_EQ(P->getOffset(), 0U);
@@ -1306,7 +1400,7 @@ TEST(RefHeapTest, SharedHeapPtr) {
     {
       auto P = Heap->makeShared<Counted>(Count, UINT64_C(5));
       ASSERT_TRUE(P);
-      const uint32_t Off = P->getOffset();
+      const uint64_t Off = P->getOffset();
       auto *Header = Heap->getHeader(Off);
       ASSERT_NE(Header, nullptr);
       EXPECT_EQ(P->getUseCount(), 1U);
@@ -1352,7 +1446,7 @@ TEST(RefHeapTest, MakeData) {
     ASSERT_TRUE(Heap) << "heap creation failed";
     auto P = Heap->makeData(HeapKind::Struct, 7U, 3U, 24U);
     ASSERT_TRUE(P);
-    const uint32_t Off = P->Slot.getOffset();
+    const uint64_t Off = P->Slot.getOffset();
     EXPECT_EQ(P->View.getOffset(), Off);
     EXPECT_EQ(P->View.Size, 64U);
     EXPECT_NE(Off, 0U);
@@ -1405,7 +1499,7 @@ TEST(RefHeapTest, MakeData) {
     ASSERT_TRUE(Heap) << "heap creation failed";
     auto P = Heap->makeData(HeapKind::Struct, 1U, 0U, 16U);
     ASSERT_TRUE(P);
-    const uint32_t Off = P->Slot.getOffset();
+    const uint64_t Off = P->Slot.getOffset();
     P->Slot.reset();
     EXPECT_FALSE(P->Slot);
     EXPECT_EQ(Heap->getHeader(Off), nullptr);
@@ -1439,8 +1533,7 @@ TEST(RefHeapTest, BoxExtern) {
     ASSERT_NE(*A1, 0U);
     EXPECT_EQ(*A1, *A2);
     EXPECT_NE(*A1, *B);
-    EXPECT_LT(*A1 - RefHeap::getPartBase(HeapKind::ExternBox),
-              RefHeap::kPartSize);
+    EXPECT_EQ(RefHeap::getObjectKind(*A1), HeapKind::ExternBox);
     EXPECT_EQ(boxedHost(*Heap, *A1), &HostA);
     EXPECT_EQ(boxedHost(*Heap, *B), &HostB);
 

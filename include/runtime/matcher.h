@@ -139,7 +139,7 @@ public:
   /// Get the header of the struct or array that a reference points to, or
   /// null for other references.
   static const HeapHeader *getDataHeader(const RefVariant &Ref) noexcept {
-    const uint32_t Off = Ref.getOffset();
+    const uint64_t Off = Ref.getOffset();
     if (!RefHeap::isDataOffset(Off)) {
       return nullptr;
     }

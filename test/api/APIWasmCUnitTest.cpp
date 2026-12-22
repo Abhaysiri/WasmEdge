@@ -1493,7 +1493,7 @@ TEST(APIWasmCUnitTest, Table) {
     auto BoxAfter = Heap->boxExtern(&After);
     ASSERT_TRUE(BoxAfter);
     EXPECT_EQ(*BoxAfter,
-              *BoxBefore + WasmEdge::Runtime::RefHeap::getSlotSize(
+              *BoxBefore + WasmEdge::Runtime::RefHeap::getSlotStride(
                                WasmEdge::Runtime::HeapKind::ExternBox));
     wasm_foreign_delete(unboxed);
   }

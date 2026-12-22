@@ -84,9 +84,8 @@ public:
   using ModuleInstance::newException;
 };
 
-bool inPart(uint32_t Off, Runtime::HeapKind Kind) {
-  return Off != 0 && Off - Runtime::RefHeap::getPartBase(Kind) <
-                         Runtime::RefHeap::kPartSize;
+bool inPart(uint64_t Off, Runtime::HeapKind Kind) {
+  return Runtime::RefHeap::getObjectKind(Off) == Kind;
 }
 
 struct FinalizerContext {
@@ -188,8 +187,8 @@ TEST(ModuleInstanceTest, FunctionsInHeap) {
   auto *Heap = Runtime::RefHeap::getGlobal();
   ASSERT_NE(Heap, nullptr);
   AST::FunctionType FuncType;
-  uint32_t DefinedOff = 0;
-  uint32_t HostOff = 0;
+  uint64_t DefinedOff = 0;
+  uint64_t HostOff = 0;
   {
     HeapModule Mod("m");
     ASSERT_TRUE(Mod.addFunc(UINT32_C(0), FuncType,
@@ -216,7 +215,7 @@ TEST(ModuleInstanceTest, ExceptionsInHeap) {
   ASSERT_NE(Heap, nullptr);
   AST::SubType Sub;
   Runtime::Instance::TagInstance Tag(AST::TagType(0, &Sub), &Sub);
-  uint32_t Off = 0;
+  uint64_t Off = 0;
   {
     HeapModule Mod("m");
     auto Exn = Mod.newException(&Tag, std::vector<ValVariant>{});

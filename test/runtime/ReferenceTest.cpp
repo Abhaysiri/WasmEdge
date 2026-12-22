@@ -36,7 +36,7 @@ public:
   Expect<void> body(const Runtime::CallingFrame &) { return {}; }
 };
 
-static uint32_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
+static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
   return Ref.getOffset();
 }
 class StaleSevenHost : public Runtime::HostFunction<StaleSevenHost> {
@@ -62,7 +62,7 @@ TEST(ReferenceTest, Factories) {
   ASSERT_TRUE(FuncObj);
   const auto *FuncPtr = FuncObj->get();
   const auto Func = RefVariant::makeFunc(FuncPtr);
-  EXPECT_EQ(Word(Func), static_cast<uint32_t>(Heap->getOffset(FuncPtr)));
+  EXPECT_EQ(Word(Func), Heap->getOffset(FuncPtr));
   EXPECT_EQ(Func.getOffset(), FuncObj->getOffset());
   EXPECT_EQ(Func.getFuncInst(), FuncPtr);
   EXPECT_FALSE(Heap->getDataView(Func.getOffset(), HeapKind::Struct));
@@ -73,14 +73,14 @@ TEST(ReferenceTest, Factories) {
   auto StructObj = Heap->makeData(HeapKind::Struct, 0U, 0U, 16U);
   ASSERT_TRUE(StructObj);
   const auto Struct = RefVariant::makeStruct(StructObj->Slot.getOffset());
-  EXPECT_EQ(Word(Struct), static_cast<uint32_t>(StructObj->Slot.getOffset()));
+  EXPECT_EQ(Word(Struct), StructObj->Slot.getOffset());
   EXPECT_TRUE(Heap->getDataView(Struct.getOffset(), HeapKind::Struct));
   EXPECT_FALSE(Heap->getDataView(Struct.getOffset(), HeapKind::Array));
   EXPECT_EQ(Struct.getFuncInst(), nullptr);
   auto ArrayObj = Heap->makeData(HeapKind::Array, 0U, 1U, 16U);
   ASSERT_TRUE(ArrayObj);
   const auto Array = RefVariant::makeArray(ArrayObj->Slot.getOffset());
-  EXPECT_EQ(Word(Array), static_cast<uint32_t>(ArrayObj->Slot.getOffset()));
+  EXPECT_EQ(Word(Array), ArrayObj->Slot.getOffset());
   EXPECT_TRUE(Heap->getDataView(Array.getOffset(), HeapKind::Array));
   EXPECT_FALSE(Heap->getDataView(Array.getOffset(), HeapKind::Struct));
 
@@ -88,7 +88,7 @@ TEST(ReferenceTest, Factories) {
       reinterpret_cast<Inst::TagInstance *>(Addr), {});
   ASSERT_TRUE(ExnObj);
   const auto Exn = RefVariant::makeException(ExnObj->get());
-  EXPECT_EQ(Word(Exn), static_cast<uint32_t>(ExnObj->getOffset()));
+  EXPECT_EQ(Word(Exn), ExnObj->getOffset());
   EXPECT_EQ(Exn.getExceptionInst(), ExnObj->get());
   EXPECT_EQ(Exn.getFuncInst(), nullptr);
 
@@ -108,7 +108,7 @@ TEST(ReferenceTest, Factories) {
           ->Host,
       Addr + 8);
   for (const auto &Null : {RefVariant::makeExtern(nullptr),
-                           RefVariant::makeFunc(0U), RefVariant()}) {
+                           RefVariant::makeFunc(UINT64_C(0)), RefVariant()}) {
     EXPECT_TRUE(Null.isNull());
     EXPECT_EQ(Null.getFuncInst(), nullptr);
     EXPECT_EQ(Null.getExceptionInst(), nullptr);
@@ -183,8 +183,18 @@ TEST(ReferenceTest, StaleReference) {
     auto HostCall = Run(1U);
     ASSERT_TRUE(HostCall);
     EXPECT_EQ(*HostCall, 7U);
+    const auto Slot = Runtime::RefHeap::getSlotOffset(Host->getOffset());
     Host->reset();
     auto Stale = Run(1U);
+    ASSERT_FALSE(Stale);
+    EXPECT_EQ(Stale.error(), ErrCode::Value::UninitializedElement);
+
+    // The next function takes the slot, but not the table element.
+    Host = Runtime::Instance::FunctionInstance::create(
+        std::make_unique<StaleSevenHost>());
+    ASSERT_TRUE(Host);
+    ASSERT_EQ(Runtime::RefHeap::getSlotOffset(Host->getOffset()), Slot);
+    Stale = Run(1U);
     ASSERT_FALSE(Stale);
     EXPECT_EQ(Stale.error(), ErrCode::Value::UninitializedElement);
   }

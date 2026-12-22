@@ -41,7 +41,7 @@ Expect<uint8_t *> getFieldSpan(const Runtime::RefHeap::DataView &View,
 
 uint32_t arrayLength(const RefVariant &Ref) noexcept {
   auto *Heap = Runtime::RefHeap::getGlobal();
-  const uint32_t Off = Heap != nullptr ? Ref.getOffset() : 0;
+  const uint64_t Off = Heap != nullptr ? Ref.getOffset() : 0;
   const auto *Header = Off != 0 ? Heap->getHeader(Off) : nullptr;
   return Header != nullptr ? Header->Length : 0;
 }

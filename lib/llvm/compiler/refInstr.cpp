@@ -12,12 +12,12 @@ Expect<void>
 FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   switch (Instr.getOpCode()) {
   case OpCode::Ref__null: {
-    stackPush(LLContext.getInt32(0));
+    stackPush(LLContext.getInt64(0));
     break;
   }
   case OpCode::Ref__is_null:
     stackPush(Builder.createZExt(
-        Builder.createICmpEQ(stackPop(), LLContext.getInt32(0)),
+        Builder.createICmpEQ(stackPop(), LLContext.getInt64(0)),
         Context.Int32Ty));
     break;
   case OpCode::Ref__func:
@@ -39,7 +39,7 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
   case OpCode::Ref__as_non_null: {
     auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "ref_as_non_null.ok");
     auto IsNotNull = Builder.createLikely(
-        Builder.createICmpNE(Stack.back(), LLContext.getInt32(0)));
+        Builder.createICmpNE(Stack.back(), LLContext.getInt64(0)));
     Builder.createCondBr(IsNotNull, Next,
                          getTrapBB(ErrCode::Value::CastNullToNonNull));
     Builder.positionAtEnd(Next);
@@ -376,14 +376,15 @@ FunctionCompiler::compileRefOp(const AST::Instruction &Instr) noexcept {
     // A reference is the same value seen from inside and from outside.
     break;
   case OpCode::Ref__i31:
-    stackPush(
+    stackPush(Builder.createZExt(
         Builder.createOr(Builder.createShl(stackPop(), LLContext.getInt32(1)),
-                         LLContext.getInt32(RefVariant::kI31Tag)));
+                         LLContext.getInt32(RefVariant::kI31Tag)),
+        Context.RefTy));
     break;
   case OpCode::I31__get_s:
   case OpCode::I31__get_u: {
     auto Next = LLVM::BasicBlock::create(LLContext, F.Fn, "i31.get.ok");
-    auto Val = stackPop();
+    auto Val = Builder.createTrunc(stackPop(), Context.Int32Ty);
     auto IsNotNull = Builder.createLikely(Builder.createICmpNE(
         Builder.createAnd(Val, LLContext.getInt32(RefVariant::kI31Tag)),
         LLContext.getInt32(0)));

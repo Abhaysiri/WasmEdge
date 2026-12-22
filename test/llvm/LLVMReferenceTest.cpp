@@ -158,7 +158,7 @@ private:
   const Runtime::Instance::ModuleInstance &Mod;
 };
 
-static uint32_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
+static uint64_t refWord(const WasmEdge::RefVariant &Ref) noexcept {
   return Ref.getOffset();
 }
 
@@ -583,6 +583,114 @@ TEST(LLVMReferenceTest, I31Encoding) {
     EXPECT_EQ(Interp.get("get_u"sv, Jit.mk(V)), 0x40000000U);
     EXPECT_EQ(Jit.get("get_s"sv, Interp.mk(V)), 0xC0000000U);
     EXPECT_EQ(Jit.get("get_u"sv, Interp.mk(V)), 0x40000000U);
+  }
+}
+
+TEST(LLVMReferenceTest, StaleTableElement) {
+  // Test a table element whose function is gone, in both run modes.
+  //
+  //   1.  It traps after another module takes the slot of the function.
+  //   2.  It traps after a second late failure frees the first failed module.
+
+  // (module
+  //   (type $t (func (result i32)))
+  //   (table (export "tab") 1 funcref)
+  //   (func (export "read") (result i32)
+  //     (call_indirect (type $t) (i32.const 0))))
+  const std::array<WasmEdge::Byte, 52> SharedWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01,
+      0x70, 0x00, 0x01, 0x07, 0x0e, 0x02, 0x03, 0x74, 0x61, 0x62, 0x01,
+      0x00, 0x04, 0x72, 0x65, 0x61, 0x64, 0x00, 0x00, 0x0a, 0x09, 0x01,
+      0x07, 0x00, 0x41, 0x00, 0x11, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (import "shared" "tab" (table 1 funcref))
+  //   (func $f (type $t) (i32.const 42))
+  //   (elem (i32.const 0) func $f))
+  const std::array<WasmEdge::Byte, 54> WriterWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+      0x60, 0x00, 0x01, 0x7f, 0x02, 0x10, 0x01, 0x06, 0x73, 0x68, 0x61,
+      0x72, 0x65, 0x64, 0x03, 0x74, 0x61, 0x62, 0x01, 0x70, 0x00, 0x01,
+      0x03, 0x02, 0x01, 0x00, 0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b,
+      0x01, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x2a, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (import "shared" "tab" (table 1 funcref))
+  //   (func $f (type $t) (i32.const 42))
+  //   (elem (i32.const 0) func $f)
+  //   (func $start (unreachable))
+  //   (start $start))
+  const std::array<WasmEdge::Byte, 65> LateFailWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+      0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0x10, 0x01, 0x06,
+      0x73, 0x68, 0x61, 0x72, 0x65, 0x64, 0x03, 0x74, 0x61, 0x62, 0x01,
+      0x70, 0x00, 0x01, 0x03, 0x03, 0x02, 0x00, 0x01, 0x08, 0x01, 0x01,
+      0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x0a, 0x0a,
+      0x02, 0x04, 0x00, 0x41, 0x2a, 0x0b, 0x03, 0x00, 0x00, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (func $private (type $t) (i32.const 7)))
+  const std::array<WasmEdge::Byte, 27> PrivateWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01,
+      0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0x41, 0x07, 0x0b};
+  // (module
+  //   (type $t (func (result i32)))
+  //   (func $private (type $t) (i32.const 7))
+  //   (func $start (unreachable))
+  //   (start $start))
+  const std::array<WasmEdge::Byte, 38> PrivateFailWasm{
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08,
+      0x02, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x03, 0x03,
+      0x02, 0x00, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x0a, 0x02, 0x04,
+      0x00, 0x41, 0x07, 0x0b, 0x03, 0x00, 0x00, 0x0b};
+
+  for (const auto Mode : {RunMode::Interpreter, RunMode::JIT}) {
+    SCOPED_TRACE(static_cast<uint32_t>(Mode));
+    Configure Conf;
+    Conf.getRuntimeConfigure().setRunMode(Mode);
+    auto Instantiate = [](VM::VM &VM, Span<const Byte> Wasm) {
+      EXPECT_TRUE(VM.loadWasm(Wasm));
+      EXPECT_TRUE(VM.validate());
+      return static_cast<bool>(VM.instantiate());
+    };
+    auto ExpectRead = [](VM::VM &VM, uint32_t Value) {
+      auto R = VM.execute("shared"sv, "read"sv);
+      ASSERT_TRUE(R);
+      EXPECT_EQ((*R)[0].first.get<uint32_t>(), Value);
+    };
+    auto ExpectTrap = [](VM::VM &VM) {
+      auto R = VM.execute("shared"sv, "read"sv);
+      ASSERT_FALSE(R);
+      EXPECT_EQ(R.error(), ErrCode::Value::UninitializedElement);
+    };
+
+    // It traps after another module takes the slot of the function.
+    {
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+      ASSERT_TRUE(Instantiate(VM, WriterWasm));
+      ExpectRead(VM, 42U);
+      for (int I = 0; I < 3; ++I) {
+        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+        ExpectTrap(VM);
+      }
+    }
+
+    // It traps after a second late failure frees the first failed module.
+    {
+      VM::VM VM(Conf);
+      ASSERT_TRUE(VM.registerModule("shared"sv, SharedWasm));
+      ASSERT_FALSE(Instantiate(VM, LateFailWasm));
+      ExpectRead(VM, 42U);
+      ASSERT_FALSE(Instantiate(VM, PrivateFailWasm));
+      ExpectTrap(VM);
+      for (int I = 0; I < 3; ++I) {
+        ASSERT_TRUE(Instantiate(VM, PrivateWasm));
+        ExpectTrap(VM);
+      }
+    }
   }
 }
 

@@ -224,7 +224,7 @@ TEST(TypeTableTest, FieldLayout) {
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::I64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::F64)), 8U);
   EXPECT_EQ(Table::getFieldSize(ValType(TypeCode::V128)), 16U);
-  EXPECT_EQ(Table::getFieldSize(AnyRef), 4U);
+  EXPECT_EQ(Table::getFieldSize(AnyRef), 8U);
 
   Table Types;
   auto MixId = registerLone(
@@ -237,8 +237,8 @@ TEST(TypeTableTest, FieldLayout) {
   const auto Mixed = Types.getStructLayout(*MixId);
   EXPECT_EQ(std::vector<uint32_t>(Mixed.FieldPositions.begin(),
                                   Mixed.FieldPositions.end()),
-            (std::vector<uint32_t>{0U, 4U, 8U, 12U, 16U, 32U}));
-  EXPECT_EQ(Mixed.PayloadSize, 34U);
+            (std::vector<uint32_t>{0U, 4U, 8U, 16U, 32U, 48U}));
+  EXPECT_EQ(Mixed.PayloadSize, 50U);
 
   auto EmptyId = registerLone(Types, makeStructType({}), 1U);
   ASSERT_TRUE(EmptyId);

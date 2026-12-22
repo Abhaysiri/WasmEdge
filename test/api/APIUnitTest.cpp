@@ -560,8 +560,8 @@ WasmEdge_Result externFail(void *, const WasmEdge_CallingFrameContext *,
 bool upperRefBytesZero(const WasmEdge_Value &Val) {
   uint8_t Bytes[sizeof(Val.Value)];
   std::memcpy(Bytes, &Val.Value, sizeof(Bytes));
-  const uint8_t Zero[sizeof(Bytes) - sizeof(uint32_t)] = {};
-  return std::memcmp(Bytes + sizeof(uint32_t), Zero, sizeof(Zero)) == 0;
+  const uint8_t Zero[sizeof(Bytes) - sizeof(uint64_t)] = {};
+  return std::memcmp(Bytes + sizeof(uint64_t), Zero, sizeof(Zero)) == 0;
 }
 
 WasmEdge_Result externEcho(void *Data, const WasmEdge_CallingFrameContext *,
@@ -569,8 +569,8 @@ WasmEdge_Result externEcho(void *Data, const WasmEdge_CallingFrameContext *,
   // {externref} -> {externref}
   *static_cast<bool *>(Data) = upperRefBytesZero(In[0]);
   Out[0] = In[0];
-  std::memset(reinterpret_cast<uint8_t *>(&Out[0].Value) + sizeof(uint32_t),
-              0x5A, sizeof(Out[0].Value) - sizeof(uint32_t));
+  std::memset(reinterpret_cast<uint8_t *>(&Out[0].Value) + sizeof(uint64_t),
+              0x5A, sizeof(Out[0].Value) - sizeof(uint64_t));
   return WasmEdge_Result_Success;
 }
 
@@ -898,8 +898,8 @@ TEST(APIUnitTest, ValueRefRoundTrip) {
 
   int32_t Object = 7;
   WasmEdge_Value P = WasmEdge_ValueGenExternRef(&Object);
-  std::memset(reinterpret_cast<uint8_t *>(&P.Value) + sizeof(uint32_t), 0xA5,
-              sizeof(P.Value) - sizeof(uint32_t));
+  std::memset(reinterpret_cast<uint8_t *>(&P.Value) + sizeof(uint64_t), 0xA5,
+              sizeof(P.Value) - sizeof(uint64_t));
   WasmEdge_Value R = WasmEdge_ValueGenI32(-1);
   EXPECT_TRUE(WasmEdge_ResultOK(
       WasmEdge_ExecutorInvoke(ExecCxt, FuncCxt, &P, 1, &R, 1)));

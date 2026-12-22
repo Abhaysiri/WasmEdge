@@ -972,7 +972,7 @@ TEST(LLVMRegressionTest, CrossModuleCalls) {
     const auto Ref = (*R)[0].first.get<RefVariant>();
     auto *Heap = Runtime::RefHeap::getGlobal();
     ASSERT_NE(Heap, nullptr);
-    const uint32_t Off = Ref.getOffset();
+    const uint64_t Off = Ref.getOffset();
     auto View = Heap->getDataView(Off, Runtime::HeapKind::Struct);
     ASSERT_TRUE(View);
     constexpr uint32_t FieldBase = sizeof(Runtime::HeapHeader);

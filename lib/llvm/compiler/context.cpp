@@ -37,7 +37,7 @@ Compiler::CompileContext::CompileContext(
       Floatx4Ty(LLVM::Type::getVectorType(FloatTy, 4)),
       Int64x2Ty(LLVM::Type::getVectorType(Int64Ty, 2)),
       Doublex2Ty(LLVM::Type::getVectorType(DoubleTy, 2)),
-      Int128x1Ty(LLVM::Type::getVectorType(Int128Ty, 1)), RefTy(Int32Ty),
+      Int128x1Ty(LLVM::Type::getVectorType(Int128Ty, 1)), RefTy(Int64Ty),
       Int8PtrTy(Int8Ty.getPointerTo()), Int32PtrTy(Int32Ty.getPointerTo()),
       Int64PtrTy(Int64Ty.getPointerTo()), Int128PtrTy(Int128Ty.getPointerTo()),
       Int8PtrPtrTy(Int8PtrTy.getPointerTo()),
@@ -147,10 +147,10 @@ LLVM::Type toLLVMType(LLVM::Context LLContext,
                       const ValType &ValType) noexcept {
   switch (ValType.getCode()) {
   case TypeCode::I32:
-  case TypeCode::Ref:
-  case TypeCode::RefNull:
     return LLContext.getInt32Ty();
   case TypeCode::I64:
+  case TypeCode::Ref:
+  case TypeCode::RefNull:
     return LLContext.getInt64Ty();
   case TypeCode::V128:
     return LLVM::Type::getVectorType(LLContext.getInt64Ty(), 2);
@@ -206,10 +206,10 @@ LLVM::Value toLLVMConstantZero(LLVM::Context LLContext,
                                const ValType &ValType) noexcept {
   switch (ValType.getCode()) {
   case TypeCode::I32:
-  case TypeCode::Ref:
-  case TypeCode::RefNull:
     return LLVM::Value::getConstNull(LLContext.getInt32Ty());
   case TypeCode::I64:
+  case TypeCode::Ref:
+  case TypeCode::RefNull:
     return LLVM::Value::getConstNull(LLContext.getInt64Ty());
   case TypeCode::V128:
     return LLVM::Value::getConstNull(

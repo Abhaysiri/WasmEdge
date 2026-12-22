@@ -34,6 +34,10 @@ constexpr uint32_t kBitmapWords = RefHeap::kBlockSize / 32 / 64;
 constexpr uint64_t k4G = UINT64_C(1) << 32;
 constexpr uint32_t kChunkGuard = 65536;
 constexpr uint32_t kBlocksPerChunk = RefHeap::kChunkSize / RefHeap::kBlockSize;
+constexpr uint32_t kMaxGeneration = UINT32_MAX;
+// Object offsets in a block and in a chunk.
+constexpr uint32_t kBlockUnits = RefHeap::kBlockSize >> RefHeap::kObjectShift;
+constexpr uint32_t kChunkUnits = RefHeap::kChunkSize >> RefHeap::kObjectShift;
 
 // Index of the lowest set bit of `V`, which is not zero.
 uint32_t getLowestSetBit(uint64_t V) noexcept {
@@ -98,15 +102,16 @@ bool RefHeap::isModeSupported(HeapMode M) noexcept {
 RefHeap::RefHeap(const Limits &L)
     : Mode(L.Mode), DataBlocks(static_cast<uint32_t>(
                         std::min(L.DataBytes, k4G) / kBlockSize)),
-      PartLimit(static_cast<uint32_t>(
-          std::min<uint64_t>(L.PartBytes, kPartSize) & ~uint64_t(kBlockMask))),
       Blocks(new (std::nothrow) Block[DataBlocks]()), DataTop(1),
       DataCommitted(0) {
   for (uint32_t I = 0; I < kPartCount; ++I) {
     const auto Kind =
         static_cast<HeapKind>(static_cast<uint32_t>(HeapKind::Function) + I);
     Parts[I].Base = getPartBase(Kind);
-    Parts[I].SlotSize = getSlotSize(Kind);
+    Parts[I].Stride = getSlotStride(Kind);
+    Parts[I].Limit = static_cast<uint32_t>(
+        std::min<uint64_t>(L.PartBytes >> kObjectShift, getPartSize(Kind)) &
+        ~uint64_t(kBlockUnits - 1));
   }
 }
 
@@ -136,7 +141,7 @@ Expect<std::unique_ptr<RefHeap>> RefHeap::create(const Limits &L) noexcept {
   }
   Heap->DataTable.reset(new (std::nothrow) std::atomic<uint8_t *>[kChunkCount]);
   Heap->ObjectTable.reset(new (std::nothrow)
-                              std::atomic<uint8_t *>[kChunkCount]);
+                              std::atomic<uint8_t *>[kObjectChunkCount]);
   Heap->NoAccess = Allocator::allocate_chunk(kChunkSize + kChunkGuard);
   if (!Heap->DataTable || !Heap->ObjectTable || Heap->NoAccess == nullptr ||
       !Allocator::set_chunk_no_access(Heap->NoAccess,
@@ -145,6 +150,8 @@ Expect<std::unique_ptr<RefHeap>> RefHeap::create(const Limits &L) noexcept {
   }
   for (uint32_t I = 0; I < kChunkCount; ++I) {
     std::atomic_init(&Heap->DataTable[I], Heap->NoAccess);
+  }
+  for (uint32_t I = 0; I < kObjectChunkCount; ++I) {
     std::atomic_init(&Heap->ObjectTable[I], Heap->NoAccess);
   }
   Heap->initDescriptor();
@@ -241,7 +248,7 @@ RefHeap::~RefHeap() noexcept {
   }
 }
 
-bool RefHeap::mapChunks(bool Object, uint32_t RawOff, uint32_t Count) noexcept {
+bool RefHeap::mapChunks(bool Object, uint64_t RawOff, uint32_t Count) noexcept {
   const uint64_t Bytes = static_cast<uint64_t>(Count) * kChunkSize;
   if (Bytes + kChunkGuard >
       static_cast<uint64_t>(std::numeric_limits<std::ptrdiff_t>::max())) {
@@ -271,19 +278,20 @@ bool RefHeap::mapChunks(bool Object, uint32_t RawOff, uint32_t Count) noexcept {
   return true;
 }
 
-uint32_t RefHeap::findRawOffset(uintptr_t Addr, bool &Object) const noexcept {
+std::optional<uint64_t> RefHeap::findRawOffset(uintptr_t Addr,
+                                               bool &Object) const noexcept {
   std::shared_lock Lock(ExtentMutex);
   auto It = Extents.upper_bound(Addr);
   if (It == Extents.begin()) {
-    return 0;
+    return std::nullopt;
   }
   --It;
   const uint64_t Delta = Addr - It->first;
   if (Delta >= It->second.Size) {
-    return 0;
+    return std::nullopt;
   }
   Object = It->second.Object;
-  return It->second.RawOff + static_cast<uint32_t>(Delta);
+  return It->second.RawOff + Delta;
 }
 
 uint32_t RefHeap::getClassIndex(uint64_t Size) noexcept {
@@ -294,31 +302,28 @@ uint32_t RefHeap::getClassIndex(uint64_t Size) noexcept {
   return Shift - kMinClassShift;
 }
 
-void RefHeap::initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off,
-                         bool Live) noexcept {
+void RefHeap::initHeader(uint8_t *Slot, HeapKind Kind, uint32_t Off) noexcept {
   auto *Header = reinterpret_cast<HeapHeader *>(Slot);
   Header->Kind = Kind;
-  Header->Reserved0 = 0;
   Header->SelfOffset = Off;
   Header->TypeId = 0;
-  Header->Length = 0;
   Header->RefCount.store(1, std::memory_order_relaxed);
   Header->AllNext = 0;
   Header->GrayNext = 0;
-  Header->Reserved1 = 0;
-  Header->Live.store(Live ? 1 : 0, std::memory_order_release);
 }
 
-void RefHeap::setLive(uint32_t Off, bool Live) noexcept {
-  auto *Header = reinterpret_cast<HeapHeader *>(getObjectAddr(Off));
-  Header->Live.store(Live ? 1 : 0, std::memory_order_release);
+void RefHeap::setLive(uint64_t Off, bool Live) noexcept {
+  auto *Header =
+      reinterpret_cast<HeapHeader *>(getObjectAddr(getSlotOffset(Off)));
+  Header->Generation.store(Live ? RefHeap::getGeneration(Off) : 0,
+                           std::memory_order_release);
 }
 
-Expect<uint32_t> RefHeap::allocate(HeapKind Kind, uint64_t Size) noexcept {
+Expect<uint64_t> RefHeap::allocate(HeapKind Kind, uint64_t Size) noexcept {
   return allocateSlot(Kind, Size, true);
 }
 
-Expect<uint32_t> RefHeap::allocateSlot(HeapKind Kind, uint64_t Size,
+Expect<uint64_t> RefHeap::allocateSlot(HeapKind Kind, uint64_t Size,
                                        bool Live) noexcept {
   Size = std::max<uint64_t>(Size, sizeof(HeapHeader));
   if (isObjectKind(Kind)) {
@@ -331,10 +336,10 @@ Expect<uint32_t> RefHeap::allocateSlot(HeapKind Kind, uint64_t Size,
   return Unexpect(ErrCode::Value::RefHeapFull);
 }
 
-Expect<uint32_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
+Expect<uint64_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
                                          bool Live) noexcept {
   auto &P = Parts[getPartIndex(Kind)];
-  if (Size > P.SlotSize) {
+  if (Size > getSlotSize(Kind)) {
     return Unexpect(ErrCode::Value::RefHeapFull);
   }
   std::unique_lock Lock(P.Mutex);
@@ -346,34 +351,42 @@ Expect<uint32_t> RefHeap::allocateObject(HeapKind Kind, uint64_t Size,
         reinterpret_cast<HeapHeader *>(getObjectAddr(P.Base + Rel))->TypeId;
   } else {
     Rel = P.Top.load(std::memory_order_relaxed);
-    if (static_cast<uint64_t>(Rel) + P.SlotSize > PartLimit) {
+    if (static_cast<uint64_t>(Rel) + P.Stride > P.Limit) {
       return Unexpect(ErrCode::Value::RefHeapFull);
     }
-    if (Rel + P.SlotSize > P.Committed) {
-      const uint32_t RawStart = P.Base & ~kTagObject;
+    if (Rel + P.Stride > P.Committed) {
+      const uint64_t PartPos = getObjectPos(P.Base);
       if (Mode == HeapMode::Flat) {
-        if (Allocator::resize(ObjectBase + RawStart, P.Committed / kBlockSize,
-                              P.Committed / kBlockSize + 1) == nullptr) {
+        const uint32_t BlockCount = P.Committed / kBlockUnits;
+        if (Allocator::resize(ObjectBase + PartPos, BlockCount,
+                              BlockCount + 1) == nullptr) {
           return Unexpect(ErrCode::Value::RefHeapFull);
         }
-        P.Committed += kBlockSize;
+        P.Committed += kBlockUnits;
       } else {
-        if (!mapChunks(true, RawStart + P.Committed, 1)) {
+        if (!mapChunks(true,
+                       PartPos +
+                           (static_cast<uint64_t>(P.Committed) << kObjectShift),
+                       1)) {
           return Unexpect(ErrCode::Value::RefHeapFull);
         }
-        P.Committed += kChunkSize;
+        P.Committed += kChunkUnits;
       }
     }
     Fresh = true;
   }
-  const uint32_t Off = P.Base + Rel;
-  uint8_t *Slot = getObjectAddr(Off);
+  const uint32_t SlotOff = P.Base + Rel;
+  uint8_t *Slot = getObjectAddr(SlotOff);
+  auto *Header = reinterpret_cast<HeapHeader *>(Slot);
   if (Fresh) {
     new (Slot) HeapHeader();
+    Header->Length = 0;
   }
-  initHeader(Slot, Kind, Off, Live);
+  initHeader(Slot, Kind, SlotOff);
+  const uint64_t Off = makeWord(SlotOff, ++Header->Length);
+  setLive(Off, Live);
   if (Fresh) {
-    P.Top.store(Rel + P.SlotSize, std::memory_order_release);
+    P.Top.store(Rel + P.Stride, std::memory_order_release);
   }
   return Off;
 }
@@ -602,7 +615,8 @@ Expect<RefHeap::DataView> RefHeap::allocateData(HeapKind Kind, uint64_t Size,
     }
     assuming(Free != 0);
     SlotIdx = Word * 64 + getLowestSetBit(Free);
-    if (++Blocks[B].Used == SlotCount) {
+    auto &Blk = Blocks[B];
+    if (++Blk.Used == SlotCount || Blk.Generation == kMaxGeneration - 1) {
       auto Node = Partial.extract(Partial.begin());
       if (!SpareClass) {
         SpareClass = std::move(Node);
@@ -618,13 +632,14 @@ Expect<RefHeap::DataView> RefHeap::allocateData(HeapKind Kind, uint64_t Size,
     Off = Start << kBlockShift;
   }
   uint8_t *Slot = getDataAddr(Off);
+  auto &Blk = Blocks[Off >> kBlockShift];
   new (Slot) HeapHeader();
-  initHeader(Slot, Kind, Off, true);
+  initHeader(Slot, Kind, Off);
   auto *Header = reinterpret_cast<HeapHeader *>(Slot);
   Header->TypeId = TypeId;
   Header->Length = Length;
-  auto *Bits =
-      Blocks[Off >> kBlockShift].LiveBits.load(std::memory_order_relaxed);
+  Header->Generation.store(++Blk.Generation, std::memory_order_release);
+  auto *Bits = Blk.LiveBits.load(std::memory_order_relaxed);
   Bits[SlotIdx / 64].fetch_or(UINT64_C(1) << (SlotIdx % 64),
                               std::memory_order_release);
   return DataView{Slot, SlotSize};
@@ -633,7 +648,18 @@ Expect<RefHeap::DataView> RefHeap::allocateData(HeapKind Kind, uint64_t Size,
 }
 
 std::optional<RefHeap::SlotRecord>
-RefHeap::findDataSlot(uint32_t Off) const noexcept {
+RefHeap::findDataSlot(uint64_t Off) const noexcept {
+  const auto Slot = findDataSlotAt(getSlotOffset(Off));
+  if (!Slot || reinterpret_cast<const HeapHeader *>(Slot->Addr)
+                       ->Generation.load(std::memory_order_acquire) !=
+                   RefHeap::getGeneration(Off)) {
+    return std::nullopt;
+  }
+  return Slot;
+}
+
+std::optional<RefHeap::SlotRecord>
+RefHeap::findDataSlotAt(uint32_t Off) const noexcept {
   if (Off == 0 || (Off & 15) != 0) {
     return std::nullopt;
   }
@@ -669,29 +695,29 @@ RefHeap::findDataSlot(uint32_t Off) const noexcept {
 }
 
 const RefHeap::Part *RefHeap::findSlot(uint32_t Off) const noexcept {
-  if (!isObjectOffset(Off)) {
+  const auto Kind = getObjectKind(Off);
+  if (!Kind) {
     return nullptr;
   }
-  const uint32_t Idx = Off >> 30;
-  if (Idx == 0) {
-    return nullptr;
-  }
-  const auto &P = Parts[Idx - 1];
+  const auto &P = Parts[getPartIndex(*Kind)];
   const uint32_t Rel = Off - P.Base;
   if (Rel >= P.Top.load(std::memory_order_acquire) ||
-      (Rel & (P.SlotSize - 1)) != 0) {
+      (Rel & (P.Stride - 1)) != 0) {
     return nullptr;
   }
   return &P;
 }
 
-const RefHeap::Part *RefHeap::findPart(uint32_t Off) const noexcept {
-  const auto *P = findSlot(Off);
+const RefHeap::Part *RefHeap::findPart(uint64_t Off) const noexcept {
+  const auto *P = findSlot(getSlotOffset(Off));
   if (P == nullptr) {
     return nullptr;
   }
-  const auto *Header = reinterpret_cast<const HeapHeader *>(getObjectAddr(Off));
-  if (Header->Live.load(std::memory_order_acquire) == 0) {
+  const auto *Header =
+      reinterpret_cast<const HeapHeader *>(getObjectAddr(getSlotOffset(Off)));
+  const uint32_t Generation =
+      Header->Generation.load(std::memory_order_acquire);
+  if (Generation == 0 || Generation != RefHeap::getGeneration(Off)) {
     return nullptr;
   }
   return P;
@@ -704,7 +730,7 @@ Expect<RefVariant> RefVariant::tryMakeExtern(const void *P) noexcept {
     return RefVariant();
   }
   EXPECTED_TRY(auto *Heap, Runtime::RefHeap::tryGetGlobal());
-  EXPECTED_TRY(const uint32_t Box, Heap->boxExtern(P));
+  EXPECTED_TRY(const uint64_t Box, Heap->boxExtern(P));
   return make(Box);
 }
 
@@ -717,7 +743,7 @@ RefVariant RefVariant::makeExtern(const void *P) noexcept {
 
 namespace {
 
-void *decodeRef(Runtime::HeapKind Kind, uint32_t Off) noexcept {
+void *decodeRef(Runtime::HeapKind Kind, uint64_t Off) noexcept {
   if (!Runtime::RefHeap::isObjectOffset(Off)) {
     return nullptr;
   }
@@ -736,12 +762,12 @@ const void *RefVariant::getExternHost() const noexcept {
   return Box != nullptr ? Box->Host : nullptr;
 }
 
-uint32_t RefVariant::encode(const void *P) noexcept {
+uint64_t RefVariant::encode(const void *P) noexcept {
   if (P == nullptr) {
     return 0;
   }
   auto *Heap = Runtime::RefHeap::getGlobal();
-  return Heap != nullptr ? Heap->getOffset(P) : 0U;
+  return Heap != nullptr ? Heap->getOffset(P) : 0;
 }
 
 const Runtime::Instance::FunctionInstance *
@@ -758,9 +784,9 @@ RefVariant::getExceptionInst() const noexcept {
 
 namespace Runtime {
 
-Expect<uint32_t> RefHeap::boxExtern(const void *Host) noexcept {
+Expect<uint64_t> RefHeap::boxExtern(const void *Host) noexcept {
   if (Host == nullptr) {
-    return 0U;
+    return UINT64_C(0);
   }
   std::unique_lock Lock(BoxMutex);
   if (auto It = Boxes.find(Host); It != Boxes.end()) {
@@ -776,7 +802,7 @@ Expect<uint32_t> RefHeap::boxExtern(const void *Host) noexcept {
   return Res.Off;
 }
 
-HeapHeader *RefHeap::getHeader(uint32_t Off) const noexcept {
+HeapHeader *RefHeap::getHeader(uint64_t Off) const noexcept {
   if ((Off & kTagI31) != 0) {
     return nullptr;
   }
@@ -784,13 +810,13 @@ HeapHeader *RefHeap::getHeader(uint32_t Off) const noexcept {
     if (findPart(Off) == nullptr) {
       return nullptr;
     }
-    return reinterpret_cast<HeapHeader *>(getObjectAddr(Off));
+    return reinterpret_cast<HeapHeader *>(getObjectAddr(getSlotOffset(Off)));
   }
   const auto Slot = findDataSlot(Off);
   return Slot ? reinterpret_cast<HeapHeader *>(Slot->Addr) : nullptr;
 }
 
-void *RefHeap::decodeObject(HeapKind Kind, uint32_t Off) const noexcept {
+void *RefHeap::decodeObject(HeapKind Kind, uint64_t Off) const noexcept {
   if (!isObjectKind(Kind)) {
     return nullptr;
   }
@@ -798,33 +824,45 @@ void *RefHeap::decodeObject(HeapKind Kind, uint32_t Off) const noexcept {
   if (P != &Parts[getPartIndex(Kind)]) {
     return nullptr;
   }
-  return getObjectAddr(Off) + sizeof(HeapHeader);
+  return getObjectAddr(getSlotOffset(Off)) + sizeof(HeapHeader);
 }
 
-uint32_t RefHeap::getOffset(const void *Obj) const noexcept {
+uint64_t RefHeap::getOffset(const void *Obj) const noexcept {
   const auto Addr = reinterpret_cast<uintptr_t>(Obj) - sizeof(HeapHeader);
-  auto CheckObject = [this](uint32_t RawOff) noexcept -> uint32_t {
-    const uint32_t Off = RawOff | kTagObject;
-    if ((RawOff & (kTagI31 | kTagObject)) != 0 || findPart(Off) == nullptr) {
+  auto CheckObject = [this](uint64_t Pos) noexcept -> uint64_t {
+    if ((Pos & (alignof(HeapHeader) - 1)) != 0) {
       return 0;
     }
-    return Off;
+    const uint32_t Off =
+        static_cast<uint32_t>(Pos >> kObjectShift) | kTagObject;
+    if (findSlot(Off) == nullptr) {
+      return 0;
+    }
+    const uint32_t Generation =
+        reinterpret_cast<const HeapHeader *>(getObjectAddr(Off))
+            ->Generation.load(std::memory_order_acquire);
+    return Generation != 0 ? makeWord(Off, Generation) : 0;
   };
-  auto CheckData = [this](uint32_t Off) noexcept -> uint32_t {
-    return findDataSlot(Off) ? Off : 0;
+  auto CheckData = [this](uint32_t Off) noexcept -> uint64_t {
+    const auto Slot = findDataSlotAt(Off);
+    if (!Slot) {
+      return 0;
+    }
+    return makeWord(Off, reinterpret_cast<const HeapHeader *>(Slot->Addr)
+                             ->Generation.load(std::memory_order_acquire));
   };
   if (Mode == HeapMode::Chunk) {
     bool Object = false;
-    const uint32_t RawOff = findRawOffset(Addr, Object);
-    if (RawOff == 0) {
+    const auto Pos = findRawOffset(Addr, Object);
+    if (!Pos) {
       return 0;
     }
-    return Object ? CheckObject(RawOff) : CheckData(RawOff);
+    return Object ? CheckObject(*Pos) : CheckData(static_cast<uint32_t>(*Pos));
   }
   const auto ObjDelta =
       static_cast<uint64_t>(Addr - reinterpret_cast<uintptr_t>(ObjectBase));
-  if (ObjDelta < k4G) {
-    return CheckObject(static_cast<uint32_t>(ObjDelta));
+  if (ObjDelta < k4G << kObjectShift) {
+    return CheckObject(ObjDelta);
   }
   const auto DataDelta =
       static_cast<uint64_t>(Addr - reinterpret_cast<uintptr_t>(DataBase));
@@ -834,7 +872,7 @@ uint32_t RefHeap::getOffset(const void *Obj) const noexcept {
   return 0;
 }
 
-Expect<RefHeap::DataView> RefHeap::getDataView(uint32_t Off,
+Expect<RefHeap::DataView> RefHeap::getDataView(uint64_t Off,
                                                HeapKind Kind) const noexcept {
   const auto Slot = findDataSlot(Off);
   if (!Slot || reinterpret_cast<const HeapHeader *>(Slot->Addr)->Kind != Kind) {
@@ -843,34 +881,39 @@ Expect<RefHeap::DataView> RefHeap::getDataView(uint32_t Off,
   return DataView{Slot->Addr, Slot->SlotSize};
 }
 
-void RefHeap::free(uint32_t Off) noexcept {
-  if ((Off & (kTagI31 | kTagObject)) == kTagObject) {
+void RefHeap::free(uint64_t Off) noexcept {
+  if (isObjectOffset(Off)) {
     freeObject(Off);
-  } else if (Off != 0 && (Off & kTagI31) == 0) {
+  } else if (isDataOffset(Off)) {
     freeData(Off);
   }
 }
 
-void RefHeap::freeObject(uint32_t Off) noexcept {
-  const auto *Found = findSlot(Off);
+void RefHeap::freeObject(uint64_t Off) noexcept {
+  const uint32_t SlotOff = getSlotOffset(Off);
+  const auto *Found = findSlot(SlotOff);
   if (Found == nullptr) {
     return;
   }
   auto &P = Parts[Found - Parts];
   std::unique_lock Lock(P.Mutex);
-  uint8_t *Slot = getObjectAddr(Off);
+  uint8_t *Slot = getObjectAddr(SlotOff);
   auto *Header = reinterpret_cast<HeapHeader *>(Slot);
-  if (Header->Kind == HeapKind::Free) {
+  if (Header->Kind == HeapKind::Free ||
+      Header->Length != RefHeap::getGeneration(Off)) {
     return;
   }
-  Header->Live.store(0, std::memory_order_release);
+  Header->Generation.store(0, std::memory_order_release);
   Header->Kind = HeapKind::Free;
-  Header->TypeId = P.FreeHead;
-  std::memset(Slot + sizeof(HeapHeader), 0, P.SlotSize - sizeof(HeapHeader));
-  P.FreeHead = Off - P.Base;
+  std::memset(Slot + sizeof(HeapHeader), 0,
+              (P.Stride << kObjectShift) - sizeof(HeapHeader));
+  if (Header->Length != kMaxGeneration) {
+    Header->TypeId = P.FreeHead;
+    P.FreeHead = SlotOff - P.Base;
+  }
 }
 
-void RefHeap::freeData(uint32_t Off) noexcept {
+void RefHeap::freeData(uint64_t Off) noexcept {
   std::unique_lock Lock(DataMutex);
   const auto Found = findDataSlot(Off);
   if (!Found) {
@@ -881,10 +924,10 @@ void RefHeap::freeData(uint32_t Off) noexcept {
     reserveRelease(BlockIdx, SlotSize);
   } catch (const std::bad_alloc &) {
     auto *Header = reinterpret_cast<HeapHeader *>(Slot);
-    Header->Live.store(0, std::memory_order_release);
+    Header->Generation.store(0, std::memory_order_release);
     Header->Kind = HeapKind::Free;
     Header->TypeId = PendingFree;
-    PendingFree = Off;
+    PendingFree = getSlotOffset(Off);
     return;
   }
   retireData(Slot, BlockIdx, SlotIdx, SlotSize);
@@ -916,6 +959,9 @@ void RefHeap::retireData(uint8_t *Slot, uint32_t BlockIdx, uint32_t SlotIdx,
 }
 
 void RefHeap::releaseData(uint32_t BlockIdx, uint32_t SlotSize) noexcept {
+  if (Blocks[BlockIdx].Generation == kMaxGeneration) {
+    return;
+  }
   if (SlotSize <= kMaxSmallSize) {
     auto &Blk = Blocks[BlockIdx];
     auto &Partial = ClassBlocks[getClassIndex(SlotSize)];
