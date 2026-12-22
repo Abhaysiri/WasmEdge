@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: Copyright The WasmEdge Authors
 
 #include "common/statistics.h"
+#include "common/configure.h"
 #include "common/enum_ast.hpp"
 
 #include <cstdint>
@@ -98,6 +99,13 @@ TEST(StatisticsTest, ClearResetsCountersNotLimit) {
   EXPECT_EQ(S.getInstrCount(), UINT64_C(0));
   EXPECT_EQ(S.getTotalCost(), UINT64_C(0));
   EXPECT_EQ(S.getCostLimit(), UINT64_C(1000));
+}
+
+TEST(StatisticsTest, CopyConfigureKeepsCostLimit) {
+  WasmEdge::Configure Conf;
+  Conf.getStatisticsConfigure().setCostLimit(5);
+  const WasmEdge::Configure Copy(Conf);
+  EXPECT_EQ(Copy.getStatisticsConfigure().getCostLimit(), UINT64_C(5));
 }
 
 } // namespace
