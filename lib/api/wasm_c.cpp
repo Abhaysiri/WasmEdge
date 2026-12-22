@@ -572,19 +572,11 @@ private:
   wasm_import_module_t *failedNext = nullptr;
 };
 
-// Keep the object of `ref` alive until its store is deleted. The store keeps
-// one reference for each `key`, the object that the engine holds. Returns
-// false if the store cannot allocate the entry.
-bool retain_ref(const wasm::Ref *ref, const void *key) noexcept;
-
 // Make the externref of a wasm::Ref, or nothing if the reference heap cannot
-// box a non-null ref or the store cannot retain it.
+// box a non-null ref. The externref does not keep the object of `ref` alive.
 std::optional<WasmEdge::RefVariant> make_externref(const wasm::Ref *ref) {
   auto val = WasmEdge::RefVariant::tryMakeExtern(ref);
   if (!val) {
-    return std::nullopt;
-  }
-  if (ref != nullptr && !retain_ref(ref, ref)) {
     return std::nullopt;
   }
   return *val;
@@ -641,14 +633,6 @@ struct wasm_store_t : public wasm::Store {
   WasmEdge::Loader::Loader load;
   WasmEdge::Validator::Validator valid;
   WasmEdge::Runtime::StoreManager store;
-  // References that reached the engine through the API, one for each
-  // function instance of a funcref and for each object of an externref. An
-  // externref box holds the exact object, so two handles of one function are
-  // two entries when they are externrefs. The engine can keep them in tables,
-  // globals, and frames, so the store keeps each one alive until the store is
-  // deleted. A released heap slot could otherwise take a new object while the
-  // engine still holds its offset.
-  std::unordered_map<const void *, wasm::own<wasm::Ref>> retained;
   // The import shims of failed instantiations that are still alive. The
   // failed module or a function view of it keeps them, and each shim keeps
   // its imports. A shim leaves the list when it is deleted.
@@ -953,7 +937,8 @@ struct wasm_global_t : public wasm::Global,
   // Owning ctor (wasm_global_new).
   wasm_global_t(wasm::Store *s, const wasm::GlobalType &gt,
                 const wasm::Val &v) noexcept
-      : wasm_ref_base_t<wasm_global_t>(s), owned(true), inst(nullptr) {
+      : wasm_ref_base_t<wasm_global_t>(s), owned(true), keepval(v.copy()),
+        inst(nullptr) {
     const auto vt = conv_valtype_to_wasmedge(gt.content()->kind());
     if (auto val = conv_cppval_to_wasmedge(v, vt, nullptr)) {
       inst = new WasmEdge::Runtime::Instance::GlobalInstance(
@@ -971,9 +956,11 @@ struct wasm_global_t : public wasm::Global,
       delete inst;
     }
   }
+  void release_refs() noexcept { keepval = wasm::Val(); }
   const wasm::ExternKind mkind = wasm::ExternKind::GLOBAL;
   bool owned;
   // Copy the init val to keep the reference if the valtype is a ref.
+  wasm::Val keepval;
   WasmEdge::Runtime::Instance::GlobalInstance *inst;
 };
 
@@ -1412,25 +1399,12 @@ retrieve_funcinst(const wasm::Ref *ref) {
   return nullptr;
 }
 
-bool retain_ref(const wasm::Ref *ref, const void *key) noexcept {
-  auto &retained = static_cast<const wasm_ref_t *>(ref)->store->retained;
-  if (retained.find(key) != retained.end()) {
-    return true;
-  }
-  try {
-    retained.emplace(key, ref->copy());
-  } catch (const std::bad_alloc &) {
-    return false;
-  }
-  return true;
-}
-
 // Make the WasmEdge::RefVariant of the reference type from a wasm::Ref. The
 // type index of a typed function reference is resolved in the module `mod`,
 // and a function whose type does not match becomes a null funcref. A bottom
 // type such as nofunc or noextern holds only null, so every reference becomes
 // null. Gives nothing if the reference heap cannot box a non-null external
-// reference, or if the store cannot retain the reference.
+// reference.
 std::optional<WasmEdge::RefVariant>
 make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
@@ -1446,9 +1420,6 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
       inst = nullptr;
     }
     if (inst) {
-      if (!retain_ref(ref, inst)) {
-        return std::nullopt;
-      }
       return WasmEdge::RefVariant::makeFunc(inst->getHeapOffset());
     }
     return WasmEdge::RefVariant();
@@ -1457,7 +1428,7 @@ make_refvariant(const wasm::Ref *ref, const WasmEdge::ValType &vt,
 }
 
 // Check that a wasm::Ref can be stored as the reference type `vt` of a table
-// or a global in the module `mod`, without boxing or retaining it. The type
+// or a global in the module `mod`, without boxing it. The type
 // must be funcref or externref, null needs a nullable type, a bottom type
 // takes only null, and a function must match a typed function reference.
 bool is_storable_ref(const WasmEdge::ValType &vt,
@@ -1485,7 +1456,7 @@ bool is_storable_ref(const WasmEdge::ValType &vt,
 
 // Make a value of the reference type `vt` from a wasm::Ref to store in a table
 // or a global. Gives nothing if `is_storable_ref` rejects `ref`, or if `ref`
-// cannot be boxed or retained.
+// cannot be boxed.
 std::optional<WasmEdge::RefVariant>
 make_stored_ref(const WasmEdge::ValType &vt,
                 const WasmEdge::Runtime::Instance::ModuleInstance *mod,
@@ -1612,8 +1583,7 @@ wasm::Val conv_cppval_from_wasmedge(wasm::Store *store,
 }
 
 // wasm_val_t to WasmEdge::ValVariant conversion. Gives nothing if the
-// reference heap cannot box a non-null external reference, or if the store
-// cannot retain a reference.
+// reference heap cannot box a non-null external reference.
 std::optional<WasmEdge::ValVariant>
 conv_cval_to_wasmedge(const wasm_val_t &v, const WasmEdge::ValType &vt,
                       const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
@@ -1642,8 +1612,7 @@ conv_cval_to_wasmedge(const wasm_val_t &v, const WasmEdge::ValType &vt,
 }
 
 // wasm::Val to WasmEdge::ValVariant conversion. Gives nothing if the
-// reference heap cannot box a non-null external reference, or if the store
-// cannot retain a reference.
+// reference heap cannot box a non-null external reference.
 std::optional<WasmEdge::ValVariant> conv_cppval_to_wasmedge(
     const wasm::Val &v, const WasmEdge::ValType &vt,
     const WasmEdge::Runtime::Instance::ModuleInstance *mod) {
@@ -3336,6 +3305,8 @@ wasm::Val wasm::Global::get() const {
 }
 
 void wasm::Global::set(const wasm::Val &val) {
+  // Replace the kept init value here. If the value type is a reference, this
+  // will help to keep the reference count.
   auto *global = static_cast<wasm_global_t *>(this);
   const auto &gt = global->inst->getGlobalType();
   if (gt.getValMut() != WasmEdge::ValMut::Var) {
@@ -3352,6 +3323,7 @@ void wasm::Global::set(const wasm::Val &val) {
       return;
     }
     global->inst->getValue() = WasmEdge::ValVariant(*ref);
+    global->keepval = val.copy();
     return;
   }
   auto conv = conv_cppval_to_wasmedge(val, gt.getValType(), nullptr);

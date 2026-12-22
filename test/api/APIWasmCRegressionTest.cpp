@@ -795,22 +795,13 @@ TEST(APIWasmCRegressionTest, TypedGlobalUpdate) {
   wasm_engine_delete(engine);
 }
 
-int FirstCallCount = 0;
-int SecondCallCount = 0;
-wasm_trap_t *firstCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
-  FirstCallCount += 1;
-  return nullptr;
-}
-wasm_trap_t *secondCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
-  SecondCallCount += 1;
+wasm_trap_t *dropCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
   return nullptr;
 }
 
-// Regression test: a table keeps a host function that the caller released,
-// so a new host function cannot take its place in the table.
-TEST(APIWasmCRegressionTest, TableKeepsReleasedFunc) {
-  FirstCallCount = 0;
-  SecondCallCount = 0;
+// Regression test: a new host function does not take the place of a released
+// one in a table. The element reads as null.
+TEST(APIWasmCRegressionTest, ReleasedFuncLeavesTable) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
@@ -822,24 +813,16 @@ TEST(APIWasmCRegressionTest, TableKeepsReleasedFunc) {
   ASSERT_NE(nullptr, table);
 
   wasm_functype_t *ftype = wasm_functype_new_0_0();
-  wasm_func_t *first = wasm_func_new(store, ftype, firstCallback);
+  wasm_func_t *first = wasm_func_new(store, ftype, dropCallback);
   ASSERT_NE(nullptr, first);
   ASSERT_TRUE(wasm_table_set(table, 0, wasm_func_as_ref(first)));
   wasm_func_delete(first);
-  wasm_func_t *second = wasm_func_new(store, ftype, secondCallback);
+  wasm_func_t *second = wasm_func_new(store, ftype, dropCallback);
   ASSERT_NE(nullptr, second);
   wasm_functype_delete(ftype);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
-  ASSERT_NE(nullptr, func);
-  wasm_val_vec_t none = {0, nullptr};
-  EXPECT_EQ(nullptr, wasm_func_call(func, &none, &none));
-  EXPECT_EQ(1, FirstCallCount);
-  EXPECT_EQ(0, SecondCallCount);
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
 
-  wasm_ref_delete(got);
   wasm_func_delete(second);
   wasm_table_delete(table);
   wasm_store_delete(store);
@@ -871,9 +854,9 @@ wasm_instance_t *instantiateConst(wasm_store_t *store, uint8_t N) {
   return instance;
 }
 
-// Regression test: a table keeps the instance of an exported function that it
-// holds, so a function of a later instance cannot take its place.
-TEST(APIWasmCRegressionTest, TableKeepsReleasedInstance) {
+// Regression test: a function of a later instance does not take the place of
+// a function of a released instance in a table. The element reads as null.
+TEST(APIWasmCRegressionTest, ReleasedInstanceLeavesTable) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
@@ -896,17 +879,8 @@ TEST(APIWasmCRegressionTest, TableKeepsReleasedInstance) {
   wasm_instance_t *second = instantiateConst(store, 7);
   ASSERT_NE(nullptr, second);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
-  ASSERT_NE(nullptr, func);
-  wasm_val_t result = i32Val(0);
-  wasm_val_vec_t args = {0, nullptr};
-  wasm_val_vec_t results = {1, &result};
-  EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
-  EXPECT_EQ(42, result.of.i32);
+  EXPECT_EQ(nullptr, wasm_table_get(table, 0));
 
-  wasm_ref_delete(got);
   wasm_instance_delete(second);
   wasm_table_delete(table);
   wasm_store_delete(store);
@@ -927,9 +901,9 @@ const std::array<uint8_t, 61> StartCallbackWasm{
     0x01, 0x01, 0x0a, 0x0d, 0x02, 0x04, 0x00, 0x41, 0x2a, 0x0b, 0x06,
     0x00, 0xd2, 0x01, 0x10, 0x00, 0x0b};
 
-wasm_trap_t *storeCallback(void *env, const wasm_val_vec_t *args,
-                           wasm_val_vec_t *) {
-  wasm_table_set(static_cast<wasm_table_t *>(env), 0, args->data[0].of.ref);
+wasm_trap_t *copyCallback(void *env, const wasm_val_vec_t *args,
+                          wasm_val_vec_t *) {
+  *static_cast<wasm_ref_t **>(env) = wasm_ref_copy(args->data[0].of.ref);
   return nullptr;
 }
 
@@ -939,17 +913,11 @@ TEST(APIWasmCRegressionTest, StartCallbackKeepsInstance) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
-  wasm_limits_t limits = {1, 1};
-  wasm_tabletype_t *ttype =
-      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
-  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
-  wasm_tabletype_delete(ttype);
-  ASSERT_NE(nullptr, table);
-
+  wasm_ref_t *kept = nullptr;
   wasm_functype_t *ftype =
       wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
   wasm_func_t *callback =
-      wasm_func_new_with_env(store, ftype, storeCallback, table, nullptr);
+      wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
   wasm_functype_delete(ftype);
   ASSERT_NE(nullptr, callback);
 
@@ -968,9 +936,8 @@ TEST(APIWasmCRegressionTest, StartCallbackKeepsInstance) {
   wasm_instance_t *second = instantiateConst(store, 7);
   ASSERT_NE(nullptr, second);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
+  ASSERT_NE(nullptr, kept);
+  wasm_func_t *func = wasm_ref_as_func(kept);
   ASSERT_NE(nullptr, func);
   wasm_val_t result = i32Val(0);
   wasm_val_vec_t args = {0, nullptr};
@@ -978,10 +945,9 @@ TEST(APIWasmCRegressionTest, StartCallbackKeepsInstance) {
   EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
   EXPECT_EQ(42, result.of.i32);
 
-  wasm_ref_delete(got);
+  wasm_ref_delete(kept);
   wasm_instance_delete(second);
   wasm_func_delete(callback);
-  wasm_table_delete(table);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }
@@ -1027,10 +993,6 @@ bool instantiateFailingStart(wasm_store_t *store, wasm_func_t *callback,
   return Failed;
 }
 
-wasm_trap_t *dropCallback(const wasm_val_vec_t *, wasm_val_vec_t *) {
-  return nullptr;
-}
-
 // Regression test: the import shims of a failed instantiation stay alive while
 // the store keeps the failed module, which imports from them.
 TEST(APIWasmCRegressionTest, FailedStartKeepsImports) {
@@ -1057,17 +1019,11 @@ TEST(APIWasmCRegressionTest, FailedStartCallbackKeepsModule) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
-  wasm_limits_t limits = {1, 1};
-  wasm_tabletype_t *ttype =
-      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
-  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
-  wasm_tabletype_delete(ttype);
-  ASSERT_NE(nullptr, table);
-
+  wasm_ref_t *kept = nullptr;
   wasm_functype_t *ftype =
       wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
   wasm_func_t *keep =
-      wasm_func_new_with_env(store, ftype, storeCallback, table, nullptr);
+      wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
   wasm_func_t *drop = wasm_func_new(store, ftype, dropCallback);
   wasm_functype_delete(ftype);
   ASSERT_NE(nullptr, keep);
@@ -1078,9 +1034,8 @@ TEST(APIWasmCRegressionTest, FailedStartCallbackKeepsModule) {
   wasm_instance_t *other = instantiateConst(store, 9);
   ASSERT_NE(nullptr, other);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
+  ASSERT_NE(nullptr, kept);
+  wasm_func_t *func = wasm_ref_as_func(kept);
   ASSERT_NE(nullptr, func);
   wasm_val_t result = i32Val(0);
   wasm_val_vec_t args = {0, nullptr};
@@ -1088,11 +1043,10 @@ TEST(APIWasmCRegressionTest, FailedStartCallbackKeepsModule) {
   EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
   EXPECT_EQ(42, result.of.i32);
 
-  wasm_ref_delete(got);
+  wasm_ref_delete(kept);
   wasm_instance_delete(other);
   wasm_func_delete(drop);
   wasm_func_delete(keep);
-  wasm_table_delete(table);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }
@@ -1132,17 +1086,11 @@ TEST(APIWasmCRegressionTest, FailedStartKeepsCalledImports) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
-  wasm_limits_t limits = {1, 1};
-  wasm_tabletype_t *ttype =
-      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
-  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
-  wasm_tabletype_delete(ttype);
-  ASSERT_NE(nullptr, table);
-
+  wasm_ref_t *kept = nullptr;
   wasm_functype_t *cbtype =
       wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
   wasm_func_t *keep =
-      wasm_func_new_with_env(store, cbtype, storeCallback, table, nullptr);
+      wasm_func_new_with_env(store, cbtype, copyCallback, &kept, nullptr);
   wasm_functype_delete(cbtype);
   ImportEnv env;
   wasm_functype_t *gtype = wasm_functype_new_0_1(wasm_valtype_new_i32());
@@ -1171,9 +1119,8 @@ TEST(APIWasmCRegressionTest, FailedStartKeepsCalledImports) {
   wasm_func_delete(keep);
   EXPECT_FALSE(env.Finalized);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
+  ASSERT_NE(nullptr, kept);
+  wasm_func_t *func = wasm_ref_as_func(kept);
   ASSERT_NE(nullptr, func);
   wasm_val_t result = i32Val(0);
   wasm_val_vec_t args = {0, nullptr};
@@ -1181,8 +1128,7 @@ TEST(APIWasmCRegressionTest, FailedStartKeepsCalledImports) {
   EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
   EXPECT_EQ(42, result.of.i32);
 
-  wasm_ref_delete(got);
-  wasm_table_delete(table);
+  wasm_ref_delete(kept);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
   EXPECT_TRUE(env.Finalized);
@@ -1237,12 +1183,6 @@ const std::array<uint8_t, 62> FailedStartSelfRefWasm{
     0x02, 0x01, 0x02, 0x08, 0x01, 0x02, 0x09, 0x05, 0x01, 0x03, 0x00,
     0x01, 0x01, 0x0a, 0x0e, 0x02, 0x04, 0x00, 0xd2, 0x01, 0x0b, 0x07,
     0x00, 0xd2, 0x01, 0x10, 0x00, 0x00, 0x0b};
-
-wasm_trap_t *copyCallback(void *env, const wasm_val_vec_t *args,
-                          wasm_val_vec_t *) {
-  *static_cast<wasm_ref_t **>(env) = wasm_ref_copy(args->data[0].of.ref);
-  return nullptr;
-}
 
 // Regression test: a function reference that the host gets from a call into a
 // failed module, after the start function returned, keeps that module when
@@ -1320,17 +1260,11 @@ TEST(APIWasmCRegressionTest, FailedInstantiationReentersFinalizer) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
 
-  wasm_limits_t limits = {1, 1};
-  wasm_tabletype_t *ttype =
-      wasm_tabletype_new(wasm_valtype_new(WASM_FUNCREF), &limits);
-  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
-  wasm_tabletype_delete(ttype);
-  ASSERT_NE(nullptr, table);
-
+  wasm_ref_t *kept = nullptr;
   wasm_functype_t *ftype =
       wasm_functype_new_1_0(wasm_valtype_new(WASM_FUNCREF));
   wasm_func_t *keep =
-      wasm_func_new_with_env(store, ftype, storeCallback, table, nullptr);
+      wasm_func_new_with_env(store, ftype, copyCallback, &kept, nullptr);
   ReenterEnv env{store, keep};
   wasm_func_t *reenter = wasm_func_new_with_env(store, ftype, dropEnvCallback,
                                                 &env, finalizeReenter);
@@ -1345,9 +1279,8 @@ TEST(APIWasmCRegressionTest, FailedInstantiationReentersFinalizer) {
   ASSERT_TRUE(instantiateFailingStart(store, drop, 7));
   EXPECT_TRUE(env.Failed);
 
-  wasm_ref_t *got = wasm_table_get(table, 0);
-  ASSERT_NE(nullptr, got);
-  wasm_func_t *func = wasm_ref_as_func(got);
+  ASSERT_NE(nullptr, kept);
+  wasm_func_t *func = wasm_ref_as_func(kept);
   ASSERT_NE(nullptr, func);
   wasm_val_t result = i32Val(0);
   wasm_val_vec_t args = {0, nullptr};
@@ -1355,65 +1288,105 @@ TEST(APIWasmCRegressionTest, FailedInstantiationReentersFinalizer) {
   EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results));
   EXPECT_EQ(42, result.of.i32);
 
-  wasm_ref_delete(got);
+  wasm_ref_delete(kept);
   wasm_func_delete(drop);
   wasm_func_delete(keep);
-  wasm_table_delete(table);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }
 
-wasm_table_t *newTable(wasm_store_t *store, wasm_valkind_t kind) {
-  wasm_limits_t limits = {2, 2};
-  wasm_tabletype_t *ttype = wasm_tabletype_new(wasm_valtype_new(kind), &limits);
-  wasm_table_t *table = wasm_table_new(store, ttype, nullptr);
-  wasm_tabletype_delete(ttype);
-  return table;
-}
+void countFinalizer(void *info) { *static_cast<int *>(info) += 1; }
 
-// Regression test: an externref table keeps each handle that it holds, also
-// when two handles refer to the same function.
-TEST(APIWasmCRegressionTest, ExternTableKeepsEachHandle) {
+// (module (func (export "f") (param externref)))
+const std::array<uint8_t, 32> DropExternWasm{
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01,
+    0x60, 0x01, 0x6f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x05, 0x01,
+    0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b};
+
+// Regression test: a reference that the caller passes to a function and then
+// deletes is finalized at once, not when the store is deleted.
+TEST(APIWasmCRegressionTest, PassedRefIsFinalized) {
   wasm_engine_t *engine = wasm_engine_new();
   wasm_store_t *store = wasm_store_new(engine);
-  wasm_table_t *funcs = newTable(store, WASM_FUNCREF);
-  wasm_table_t *externs = newTable(store, WASM_EXTERNREF);
-  ASSERT_NE(nullptr, funcs);
-  ASSERT_NE(nullptr, externs);
-
-  wasm_instance_t *instance = instantiateConst(store, 42);
+  wasm_byte_vec_t binary;
+  wasm_byte_vec_new_uninitialized(&binary, DropExternWasm.size());
+  std::copy(DropExternWasm.begin(), DropExternWasm.end(), binary.data);
+  wasm_module_t *module = wasm_module_new(store, &binary);
+  wasm_byte_vec_delete(&binary);
+  ASSERT_NE(nullptr, module);
+  wasm_extern_vec_t imports = {0, nullptr};
+  wasm_instance_t *instance =
+      wasm_instance_new(store, module, &imports, nullptr);
+  wasm_module_delete(module);
   ASSERT_NE(nullptr, instance);
   wasm_extern_vec_t exports;
   wasm_instance_exports(instance, &exports);
   ASSERT_EQ(1U, exports.size);
-  ASSERT_TRUE(wasm_table_set(
-      funcs, 0, wasm_func_as_ref(wasm_extern_as_func(exports.data[0]))));
-  wasm_extern_vec_delete(&exports);
-  wasm_ref_t *first = wasm_table_get(funcs, 0);
-  wasm_ref_t *second = wasm_table_get(funcs, 0);
-  ASSERT_NE(nullptr, first);
-  ASSERT_NE(nullptr, second);
-  ASSERT_TRUE(wasm_table_set(externs, 0, first));
-  ASSERT_TRUE(wasm_table_set(externs, 1, second));
-  wasm_ref_delete(first);
-  wasm_ref_delete(second);
 
-  for (wasm_table_size_t i = 0; i < 2; ++i) {
-    wasm_ref_t *got = wasm_table_get(externs, i);
-    ASSERT_NE(nullptr, got) << i;
-    wasm_func_t *func = wasm_ref_as_func(got);
-    ASSERT_NE(nullptr, func) << i;
-    wasm_val_t result = i32Val(0);
-    wasm_val_vec_t args = {0, nullptr};
-    wasm_val_vec_t results = {1, &result};
-    EXPECT_EQ(nullptr, wasm_func_call(func, &args, &results)) << i;
-    EXPECT_EQ(42, result.of.i32) << i;
-    wasm_ref_delete(got);
+  int finalized = 0;
+  for (int i = 0; i < 100; ++i) {
+    wasm_foreign_t *foreign = wasm_foreign_new(store);
+    ASSERT_NE(nullptr, foreign);
+    wasm_foreign_set_host_info_with_finalizer(foreign, &finalized,
+                                              countFinalizer);
+    wasm_val_t arg;
+    arg.kind = WASM_EXTERNREF;
+    arg.of.ref = wasm_foreign_as_ref(foreign);
+    wasm_val_vec_t args = {1, &arg};
+    wasm_val_vec_t results = {0, nullptr};
+    EXPECT_EQ(nullptr, wasm_func_call(wasm_extern_as_func(exports.data[0]),
+                                      &args, &results));
+    wasm_foreign_delete(foreign);
+    EXPECT_EQ(i + 1, finalized);
   }
 
+  wasm_extern_vec_delete(&exports);
   wasm_instance_delete(instance);
-  wasm_table_delete(externs);
-  wasm_table_delete(funcs);
+  wasm_store_delete(store);
+  wasm_engine_delete(engine);
+  EXPECT_EQ(100, finalized);
+}
+
+// Regression test: a global keeps the reference that the caller set, and two
+// globals that hold each other are deleted with the store.
+TEST(APIWasmCRegressionTest, GlobalKeepsReleasedRef) {
+  wasm_engine_t *engine = wasm_engine_new();
+  wasm_store_t *store = wasm_store_new(engine);
+  wasm_globaltype_t *gtype =
+      wasm_globaltype_new(wasm_valtype_new(WASM_EXTERNREF), WASM_VAR);
+  wasm_val_t null;
+  null.kind = WASM_EXTERNREF;
+  null.of.ref = nullptr;
+  wasm_global_t *first = wasm_global_new(store, gtype, &null);
+  wasm_global_t *second = wasm_global_new(store, gtype, &null);
+  wasm_globaltype_delete(gtype);
+  ASSERT_NE(nullptr, first);
+  ASSERT_NE(nullptr, second);
+
+  int finalized = 0;
+  wasm_foreign_t *foreign = wasm_foreign_new(store);
+  ASSERT_NE(nullptr, foreign);
+  wasm_foreign_set_host_info_with_finalizer(foreign, &finalized,
+                                            countFinalizer);
+  wasm_val_t val;
+  val.kind = WASM_EXTERNREF;
+  val.of.ref = wasm_foreign_as_ref(foreign);
+  wasm_global_set(first, &val);
+  wasm_foreign_delete(foreign);
+  EXPECT_EQ(0, finalized);
+  wasm_val_t got;
+  wasm_global_get(first, &got);
+  ASSERT_NE(nullptr, got.of.ref);
+  EXPECT_EQ(&finalized, wasm_ref_get_host_info(got.of.ref));
+  wasm_val_delete(&got);
+
+  val.of.ref = wasm_global_as_ref(second);
+  wasm_global_set(first, &val);
+  EXPECT_EQ(1, finalized);
+  val.of.ref = wasm_global_as_ref(first);
+  wasm_global_set(second, &val);
+  wasm_global_delete(first);
+  wasm_global_delete(second);
   wasm_store_delete(store);
   wasm_engine_delete(engine);
 }
@@ -1444,7 +1417,7 @@ TEST(APIWasmCRegressionTest, BottomTableTakesOnlyNull) {
   ASSERT_NE(nullptr, instance);
 
   wasm_functype_t *ftype = wasm_functype_new_0_0();
-  wasm_func_t *func = wasm_func_new(store, ftype, firstCallback);
+  wasm_func_t *func = wasm_func_new(store, ftype, dropCallback);
   wasm_functype_delete(ftype);
   ASSERT_NE(nullptr, func);
 
