@@ -652,6 +652,7 @@ TEST(SectionTest, LoadAOTSection) {
   //   1.  Symbol address.
   //   2.  Failure after EH frame.
   //   3.  Rejected section content.
+  //   4.  Section with code that cannot be mapped.
 
   {
     // The AOT symbol addresses are offsets into the code chunk about to be
@@ -784,6 +785,42 @@ TEST(SectionTest, LoadAOTSection) {
         EXPECT_TRUE(
             LoadWithSection({Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U,
                              0x01U, 0x01U, 0x00U, 0x00U, 0x01U, 0x00U}));
+      }
+    }
+  }
+
+  {
+    // In AOT mode, a section that parses but maps no code is dropped, and the
+    // function bodies of the module are loaded.
+    WasmEdge::Configure AOTConf;
+    AOTConf.getRuntimeConfigure().setRunMode(WasmEdge::RunMode::AOT);
+    WasmEdge::Loader::Loader LdrAOT(AOTConf);
+    const auto Version = static_cast<uint8_t>(WasmEdge::AOT::kBinaryVersion);
+
+    // The host matches at most one pair of OS and architecture codes.
+    for (uint8_t OS = 1; OS <= 3; OS++) {
+      for (uint8_t Arch = 1; Arch <= 5; Arch++) {
+        // The custom section "wasmedge" with no symbol and no code.
+        std::vector<uint8_t> AOTSec = {0x00U, 0x11U, 0x08U, 0x77U, 0x61U, 0x73U,
+                                       0x6DU, 0x65U, 0x64U, 0x67U, 0x65U};
+        AOTSec.insert(AOTSec.end(),
+                      {Version, OS, Arch, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U});
+
+        // Module without a code section.
+        EXPECT_TRUE(LdrAOT.parseModule(prefixedVec(AOTSec)));
+
+        // Module with one function of one instruction.
+        std::vector<uint8_t> Vec = {
+            0x01U, 0x04U, 0x01U, 0x60U, 0x00U, 0x00U, // Type section
+            0x03U, 0x02U, 0x01U, 0x00U,               // Function section
+            0x0AU, 0x04U, 0x01U, 0x02U, 0x00U, 0x0BU  // Code section
+        };
+        Vec.insert(Vec.end(), AOTSec.begin(), AOTSec.end());
+        auto Mod = LdrAOT.parseModule(prefixedVec(Vec));
+        ASSERT_TRUE(Mod);
+        const auto &CodeSegs = (*Mod)->getCodeSection().getContent();
+        ASSERT_EQ(CodeSegs.size(), 1U);
+        EXPECT_EQ(CodeSegs[0].getExpr().getInstrs().size(), 1U);
       }
     }
   }
